@@ -3,7 +3,7 @@
  * Supports: STL, DXF, G-code, JSON
  */
 
-import { generateOutline, generateRocker, generateThickness, generateSurfboardGeometry, inchesToMeters } from '../geometry/surfboardGeometry';
+import { generateOutline, generateRocker, generateThickness, generateSurfboardGeometry } from '../geometry/surfboardGeometry';
 
 function downloadBlob(blob, filename) {
   const url = URL.createObjectURL(blob);

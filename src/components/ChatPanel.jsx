@@ -5,6 +5,8 @@
  */
 
 import { useState, useRef, useEffect } from 'react';
+import { Icon } from './Icon';
+import { T } from '../theme';
 
 const SYSTEM_PROMPT = `You are an expert surfboard shaper and designer with 30+ years of experience. You help users design custom surfboards through conversation using real-world shaping principles.
 
@@ -77,7 +79,7 @@ When making design changes:
     "widthIn": 20.5,
     "tailShape": "swallow"
   },
-  "summary": "Updated width to 20.5\" and switched to swallow tail for small-wave drive"
+  "summary": "Updated width to 20.5 in and switched to swallow tail for small-wave drive"
 }
 \`\`\`
 
@@ -113,11 +115,9 @@ function MessageBubble({ msg, onApply }) {
         maxWidth: '90%',
         padding: '9px 12px',
         borderRadius: isUser ? '12px 12px 3px 12px' : '12px 12px 12px 3px',
-        background: isUser
-          ? 'linear-gradient(135deg, #2255aa, #4488cc)'
-          : 'rgba(255,255,255,0.07)',
-        border: isUser ? 'none' : '1px solid rgba(255,255,255,0.1)',
-        color: '#fff',
+        background: isUser ? T.accent : T.surface,
+        border: isUser ? 'none' : `1px solid ${T.border}`,
+        color: isUser ? '#fff' : T.text,
         fontSize: 12.5,
         lineHeight: 1.55,
         whiteSpace: 'pre-wrap',
@@ -128,31 +128,31 @@ function MessageBubble({ msg, onApply }) {
       {hasChanges && (
         <div style={{
           marginTop: 6,
-          padding: '7px 10px',
-          borderRadius: 8,
-          background: 'rgba(74,219,162,0.1)',
-          border: '1px solid rgba(74,219,162,0.3)',
+          padding: '8px 11px',
+          borderRadius: T.rMd,
+          background: T.surface,
+          border: `1px solid rgba(57,211,160,0.3)`,
           fontSize: 11.5,
-          color: '#4adba2',
+          color: T.positive,
           maxWidth: '90%',
         }}>
-          <div style={{ fontWeight: 700, marginBottom: 4 }}>
-            Design update ready:
+          <div style={{ fontWeight: 600, marginBottom: 4 }}>
+            Design update ready
           </div>
-          <div style={{ color: 'rgba(255,255,255,0.6)', marginBottom: 6, fontSize: 11 }}>
+          <div style={{ color: T.textDim, marginBottom: 7, fontSize: 11 }}>
             {msg.summary}
           </div>
           <div style={{ display: 'flex', gap: 6 }}>
             <button
               onClick={() => onApply(msg.changes)}
               style={{
-                padding: '4px 12px',
-                borderRadius: 5,
+                padding: '5px 12px',
+                borderRadius: T.rSm,
                 border: 'none',
-                background: '#4adba2',
-                color: '#0a1018',
+                background: T.accent,
+                color: '#fff',
                 fontSize: 11,
-                fontWeight: 700,
+                fontWeight: 600,
                 cursor: 'pointer',
               }}
             >
@@ -161,11 +161,11 @@ function MessageBubble({ msg, onApply }) {
             <button
               onClick={() => {}}
               style={{
-                padding: '4px 10px',
-                borderRadius: 5,
-                border: '1px solid rgba(255,255,255,0.15)',
+                padding: '5px 10px',
+                borderRadius: T.rSm,
+                border: `1px solid ${T.border}`,
                 background: 'transparent',
-                color: 'rgba(255,255,255,0.5)',
+                color: T.textDim,
                 fontSize: 11,
                 cursor: 'pointer',
               }}
@@ -177,8 +177,8 @@ function MessageBubble({ msg, onApply }) {
       )}
 
       {msg.role === 'assistant' && msg.loading && (
-        <div style={{ color: 'rgba(255,255,255,0.35)', fontSize: 11, marginTop: 4 }}>
-          thinking...
+        <div style={{ color: T.textFaint, fontSize: 11, marginTop: 4 }}>
+          thinking…
         </div>
       )}
     </div>
@@ -299,7 +299,7 @@ export default function ChatPanel({ params, onParamChange, apiKey }) {
     // Confirm in chat
     setMessages(prev => [...prev, {
       role: 'assistant',
-      content: '✓ Applied to your board design.',
+      content: 'Applied to your board design.',
     }]);
   }
 
@@ -343,9 +343,9 @@ export default function ChatPanel({ params, onParamChange, apiKey }) {
             <button
               onClick={() => localApiKey.trim() && setShowKeyInput(false)}
               style={{
-                padding: '5px 12px', borderRadius: 5, border: 'none',
-                background: '#4488cc', color: '#fff', fontSize: 12,
-                fontWeight: 700, cursor: 'pointer',
+                padding: '5px 12px', borderRadius: T.rSm, border: 'none',
+                background: T.accent, color: '#fff', fontSize: 12,
+                fontWeight: 600, cursor: 'pointer',
               }}
             >
               Save
@@ -437,19 +437,17 @@ export default function ChatPanel({ params, onParamChange, apiKey }) {
             disabled={loading || !input.trim()}
             style={{
               width: 32, height: 32,
-              borderRadius: 7,
+              borderRadius: T.rSm,
               border: 'none',
-              background: input.trim() && !loading
-                ? 'linear-gradient(135deg, #2255aa, #4488cc)'
-                : 'rgba(255,255,255,0.08)',
-              color: input.trim() && !loading ? '#fff' : 'rgba(255,255,255,0.25)',
+              background: input.trim() && !loading ? T.accent : T.surface,
+              color: input.trim() && !loading ? '#fff' : T.textMuted,
               cursor: input.trim() && !loading ? 'pointer' : 'default',
               display: 'flex', alignItems: 'center', justifyContent: 'center',
-              fontSize: 15, flexShrink: 0,
+              flexShrink: 0,
               transition: 'all 0.15s',
             }}
           >
-            {loading ? '⋯' : '↑'}
+            <Icon name={loading ? 'chevronRight' : 'arrowUp'} size={16} />
           </button>
         </div>
         {!showKeyInput && (

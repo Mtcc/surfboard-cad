@@ -6,6 +6,8 @@ import { useState } from 'react';
 import { TEMPLATE_LIST } from '../data/templates';
 import { calculateVolume } from '../geometry/surfboardGeometry';
 import ChatPanel from './ChatPanel';
+import { Icon } from './Icon';
+import { T, microLabel } from '../theme';
 
 // Guild Factor lookup: target volume = weight(kg) * GF
 const GUILD_FACTORS = {
@@ -28,11 +30,11 @@ function GuildFactorWidget({ volume }) {
 
   return (
     <div style={{
-      background: 'rgba(68,136,204,0.07)',
-      border: '1px solid rgba(68,136,204,0.22)',
-      borderRadius: 10, padding: '11px 13px', marginBottom: 16,
+      background: T.surface,
+      border: `1px solid ${T.border}`,
+      borderRadius: T.rLg, padding: '12px 13px', marginBottom: 16,
     }}>
-      <div style={{ fontSize: 9.5, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.1em', color: '#4488cc', marginBottom: 9 }}>
+      <div style={{ ...microLabel, marginBottom: 10 }}>
         Volume Fit (Guild Factor)
       </div>
 
@@ -74,12 +76,12 @@ function GuildFactorWidget({ volume }) {
 
       {/* Result */}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 7 }}>
-        <span style={{ fontSize: 11, color: 'rgba(255,255,255,0.5)' }}>
-          Target: <strong style={{ color: '#fff' }}>{targetLo.toFixed(1)}–{targetHi.toFixed(1)}L</strong>
+        <span style={{ fontSize: 11, color: T.textDim }}>
+          Target: <strong style={{ color: T.text, fontWeight: 600 }}>{targetLo.toFixed(1)}–{targetHi.toFixed(1)}L</strong>
         </span>
         <span style={{
-          fontSize: 11, fontWeight: 700,
-          color: inRange ? '#4adba2' : tooLow ? '#ff9933' : '#f0c040',
+          fontSize: 11, fontWeight: 600,
+          color: inRange ? T.positive : T.warn,
         }}>
           {inRange ? 'Good fit' : tooLow ? 'Too low (add volume)' : 'A bit high (more advanced)'}
         </span>
@@ -98,12 +100,12 @@ function GuildFactorWidget({ volume }) {
               <div style={{
                 position: 'absolute', top: 0, height: '100%',
                 left: `${lo * 100}%`, width: `${(hi - lo) * 100}%`,
-                background: 'rgba(74,219,162,0.35)', borderRadius: 3,
+                background: 'rgba(57,211,160,0.32)', borderRadius: 3,
               }} />
               <div style={{
                 position: 'absolute', top: -3, width: 2, height: 12,
                 left: `calc(${cur * 100}% - 1px)`,
-                background: inRange ? '#4adba2' : tooLow ? '#ff9933' : '#f0c040',
+                background: inRange ? T.positive : T.warn,
                 borderRadius: 1,
               }} />
             </>
@@ -111,9 +113,9 @@ function GuildFactorWidget({ volume }) {
         })()}
       </div>
       <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 3 }}>
-        <span style={{ fontSize: 9.5, color: 'rgba(255,255,255,0.25)' }}>{weightKg.toFixed(0)}kg × {gf.lo.toFixed(2)}</span>
-        <span style={{ fontSize: 9.5, color: '#4488cc' }}>Current: {volume.toFixed(1)}L</span>
-        <span style={{ fontSize: 9.5, color: 'rgba(255,255,255,0.25)' }}>GF {gf.hi.toFixed(2)}</span>
+        <span style={{ fontSize: 9.5, color: T.textMuted }}>{weightKg.toFixed(0)}kg × {gf.lo.toFixed(2)}</span>
+        <span style={{ fontSize: 9.5, color: T.accentText }}>Current: {volume.toFixed(1)}L</span>
+        <span style={{ fontSize: 9.5, color: T.textMuted }}>GF {gf.hi.toFixed(2)}</span>
       </div>
     </div>
   );
@@ -127,14 +129,14 @@ function MeasurementRow({ label, value, unit, highlight }) {
   return (
     <div style={{
       display: 'flex', justifyContent: 'space-between', alignItems: 'center',
-      padding: '5px 0', borderBottom: '1px solid rgba(255,255,255,0.06)',
+      padding: '5px 0', borderBottom: `1px solid ${T.border}`,
     }}>
-      <span style={{ fontSize: 12, color: 'rgba(255,255,255,0.5)' }}>{label}</span>
+      <span style={{ fontSize: 12, color: T.textDim }}>{label}</span>
       <span style={{
-        fontSize: 12.5, fontWeight: 700, fontFamily: 'monospace',
-        color: highlight ? '#4adba2' : 'rgba(255,255,255,0.88)',
+        fontSize: 12.5, fontWeight: 600, fontFamily: T.mono,
+        color: highlight ? T.positive : T.text,
       }}>
-        {value}{unit && <span style={{ fontSize: 10, color: 'rgba(255,255,255,0.35)', marginLeft: 2 }}>{unit}</span>}
+        {value}{unit && <span style={{ fontSize: 10, color: T.textFaint, marginLeft: 2 }}>{unit}</span>}
       </span>
     </div>
   );
@@ -149,10 +151,10 @@ export default function InfoPanel({ params, onChange }) {
   })();
 
   const tabs = [
-    { id: 'chat',         label: 'AI Chat',    icon: '✦' },
-    { id: 'templates',    label: 'Templates',  icon: '◈' },
-    { id: 'measurements', label: 'Specs',      icon: '◫' },
-    { id: 'export',       label: 'Export',     icon: '⬇' },
+    { id: 'chat',         label: 'AI Chat',    icon: 'chat' },
+    { id: 'templates',    label: 'Templates',  icon: 'templates' },
+    { id: 'measurements', label: 'Specs',      icon: 'specs' },
+    { id: 'export',       label: 'Export',     icon: 'download' },
   ];
 
   return (
@@ -160,33 +162,36 @@ export default function InfoPanel({ params, onChange }) {
       {/* Tab bar */}
       <div style={{
         display: 'flex',
-        borderBottom: '1px solid rgba(255,255,255,0.08)',
+        borderBottom: `1px solid ${T.border}`,
         flexShrink: 0,
       }}>
-        {tabs.map(tab => (
-          <button
-            key={tab.id}
-            onClick={() => setActiveTab(tab.id)}
-            style={{
-              flex: 1,
-              padding: '9px 2px 8px',
-              border: 'none',
-              background: 'none',
-              cursor: 'pointer',
-              fontSize: 10,
-              fontWeight: 700,
-              textTransform: 'uppercase',
-              letterSpacing: '0.07em',
-              color: activeTab === tab.id ? '#4488cc' : 'rgba(255,255,255,0.35)',
-              borderBottom: activeTab === tab.id ? '2px solid #4488cc' : '2px solid transparent',
-              marginBottom: -1,
-              display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2,
-            }}
-          >
-            <span style={{ fontSize: 13 }}>{tab.icon}</span>
-            {tab.label}
-          </button>
-        ))}
+        {tabs.map(tab => {
+          const active = activeTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              onClick={() => setActiveTab(tab.id)}
+              style={{
+                flex: 1,
+                padding: '10px 2px 9px',
+                border: 'none',
+                background: 'none',
+                cursor: 'pointer',
+                fontSize: 9.5,
+                fontWeight: 550,
+                letterSpacing: '0.03em',
+                color: active ? T.accentText : T.textFaint,
+                borderBottom: active ? `2px solid ${T.accent}` : '2px solid transparent',
+                marginBottom: -1,
+                display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4,
+                transition: 'color 0.15s',
+              }}
+            >
+              <Icon name={tab.icon} size={16} />
+              {tab.label}
+            </button>
+          );
+        })}
       </div>
 
       {/* Tab content */}
@@ -215,19 +220,18 @@ export default function InfoPanel({ params, onChange }) {
                 })}
                 style={{
                   width: '100%', textAlign: 'left',
-                  background: 'rgba(255,255,255,0.04)',
-                  border: '1px solid rgba(255,255,255,0.09)',
-                  borderRadius: 9, padding: '10px 12px', marginBottom: 8,
-                  cursor: 'pointer', color: '#fff', transition: 'all 0.15s',
+                  background: T.surface,
+                  border: `1px solid ${T.border}`,
+                  borderRadius: T.rMd, padding: '10px 12px', marginBottom: 8,
+                  cursor: 'pointer', color: T.text, transition: 'border-color 0.15s',
                 }}
-                onMouseEnter={e => e.currentTarget.style.borderColor = '#4488cc'}
-                onMouseLeave={e => e.currentTarget.style.borderColor = 'rgba(255,255,255,0.09)'}
+                onMouseEnter={e => e.currentTarget.style.borderColor = T.borderStrong}
+                onMouseLeave={e => e.currentTarget.style.borderColor = T.border}
               >
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 3 }}>
-                  <span style={{ fontSize: 16 }}>{template.emoji}</span>
-                  <span style={{ fontSize: 12.5, fontWeight: 700 }}>{template.name}</span>
+                <div style={{ marginBottom: 3 }}>
+                  <span style={{ fontSize: 12.5, fontWeight: 600 }}>{template.name}</span>
                 </div>
-                <div style={{ fontSize: 11, color: 'rgba(255,255,255,0.4)', lineHeight: 1.45, marginBottom: 6 }}>
+                <div style={{ fontSize: 11, color: T.textFaint, lineHeight: 1.45, marginBottom: 7 }}>
                   {template.description}
                 </div>
                 <div style={{ display: 'flex', gap: 10 }}>
@@ -237,7 +241,7 @@ export default function InfoPanel({ params, onChange }) {
                     `${template.params.thicknessIn}"`,
                     template.params.tailShape,
                   ].map((v, i) => (
-                    <span key={i} style={{ fontSize: 10.5, color: '#4adba2', fontFamily: 'monospace' }}>{v}</span>
+                    <span key={i} style={{ fontSize: 10.5, color: T.textDim, fontFamily: T.mono }}>{v}</span>
                   ))}
                 </div>
               </button>
@@ -249,17 +253,17 @@ export default function InfoPanel({ params, onChange }) {
           <div style={{ overflowY: 'auto', padding: '12px 14px' }}>
             {/* Volume hero */}
             <div style={{
-              background: 'rgba(74,219,162,0.09)',
-              border: '1px solid rgba(74,219,162,0.28)',
-              borderRadius: 10, padding: '12px 14px',
+              background: T.surface,
+              border: `1px solid ${T.border}`,
+              borderRadius: T.rLg, padding: '13px 14px',
               marginBottom: 16, textAlign: 'center',
             }}>
-              <div style={{ fontSize: 10.5, color: 'rgba(255,255,255,0.4)', marginBottom: 3, letterSpacing: '0.1em', textTransform: 'uppercase' }}>
+              <div style={{ ...microLabel, marginBottom: 4 }}>
                 Estimated Volume
               </div>
-              <div style={{ fontSize: 30, fontWeight: 800, color: '#4adba2', fontFamily: 'monospace', lineHeight: 1 }}>
+              <div style={{ fontSize: 30, fontWeight: 600, color: T.positive, fontFamily: T.mono, lineHeight: 1, letterSpacing: '-0.02em' }}>
                 {volume.toFixed(1)}
-                <span style={{ fontSize: 14, fontWeight: 600, marginLeft: 4 }}>L</span>
+                <span style={{ fontSize: 14, fontWeight: 500, marginLeft: 4, color: T.textDim }}>L</span>
               </div>
             </div>
 
@@ -304,10 +308,7 @@ export default function InfoPanel({ params, onChange }) {
               },
             ].map(section => (
               <div key={section.title} style={{ marginBottom: 16 }}>
-                <div style={{
-                  fontSize: 9.5, fontWeight: 700, textTransform: 'uppercase',
-                  letterSpacing: '0.1em', color: '#4488cc', marginBottom: 6,
-                }}>
+                <div style={{ ...microLabel, marginBottom: 6 }}>
                   {section.title}
                 </div>
                 {section.rows.map(([label, value, unit, hi]) => (
@@ -329,29 +330,29 @@ export default function InfoPanel({ params, onChange }) {
 }
 
 function ExportPanel({ params }) {
-  const [status, setStatus] = useState('');
+  const [status, setStatus] = useState(null); // { ok: boolean, text: string }
 
   async function doExport(format) {
-    setStatus(`Generating ${format.toUpperCase()}...`);
+    setStatus({ ok: true, text: `Generating ${format.toUpperCase()}…` });
     try {
       const { exportBoard } = await import('../export/exportBoard.js');
       await exportBoard(params, format);
-      setStatus(`✓ ${format.toUpperCase()} downloaded`);
+      setStatus({ ok: true, text: `${format.toUpperCase()} downloaded` });
     } catch (err) {
-      setStatus(`✗ ${err.message}`);
+      setStatus({ ok: false, text: err.message });
     }
   }
 
   const options = [
-    { id: 'stl',   icon: '📦', label: 'Export STL',    desc: '3D model — CNC preview or scale printing' },
-    { id: 'dxf',   icon: '📐', label: 'Export DXF',    desc: '2D outline & rocker — template cutting' },
-    { id: 'gcode', icon: '⚙️', label: 'Export G-Code', desc: '3-axis CNC router paths (mm units)' },
-    { id: 'json',  icon: '💾', label: 'Save Design',   desc: 'All parameters as JSON' },
+    { id: 'stl',   icon: 'cube',   label: 'Export STL',    desc: '3D model — CNC preview or scale printing' },
+    { id: 'dxf',   icon: 'vector', label: 'Export DXF',    desc: '2D outline & rocker — template cutting' },
+    { id: 'gcode', icon: 'cpu',    label: 'Export G-Code', desc: '3-axis CNC router paths (mm units)' },
+    { id: 'json',  icon: 'save',   label: 'Save Design',   desc: 'All parameters as JSON' },
   ];
 
   return (
     <div>
-      <p style={{ fontSize: 11, color: 'rgba(255,255,255,0.3)', marginBottom: 14, lineHeight: 1.5 }}>
+      <p style={{ fontSize: 11, color: T.textFaint, marginBottom: 14, lineHeight: 1.5 }}>
         Export your board for manufacturing or archiving.
       </p>
       {options.map(opt => (
@@ -360,29 +361,29 @@ function ExportPanel({ params }) {
           onClick={() => doExport(opt.id)}
           style={{
             width: '100%', textAlign: 'left',
-            background: 'rgba(255,255,255,0.04)',
-            border: '1px solid rgba(255,255,255,0.09)',
-            borderRadius: 8, padding: '10px 12px', marginBottom: 8,
-            cursor: 'pointer', color: '#fff',
+            background: T.surface,
+            border: `1px solid ${T.border}`,
+            borderRadius: T.rMd, padding: '10px 12px', marginBottom: 8,
+            cursor: 'pointer', color: T.text, transition: 'border-color 0.15s',
           }}
-          onMouseEnter={e => e.currentTarget.style.borderColor = '#4488cc'}
-          onMouseLeave={e => e.currentTarget.style.borderColor = 'rgba(255,255,255,0.09)'}
+          onMouseEnter={e => e.currentTarget.style.borderColor = T.borderStrong}
+          onMouseLeave={e => e.currentTarget.style.borderColor = T.border}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 2 }}>
-            <span>{opt.icon}</span>
-            <span style={{ fontSize: 12.5, fontWeight: 700 }}>{opt.label}</span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 9, marginBottom: 3 }}>
+            <span style={{ color: T.textDim, display: 'flex' }}><Icon name={opt.icon} size={16} /></span>
+            <span style={{ fontSize: 12.5, fontWeight: 600 }}>{opt.label}</span>
           </div>
-          <div style={{ fontSize: 11, color: 'rgba(255,255,255,0.38)' }}>{opt.desc}</div>
+          <div style={{ fontSize: 11, color: T.textFaint, paddingLeft: 25 }}>{opt.desc}</div>
         </button>
       ))}
       {status && (
         <div style={{
-          marginTop: 10, padding: '7px 12px', borderRadius: 7,
-          background: status.startsWith('✓') ? 'rgba(74,219,162,0.12)' : 'rgba(255,80,80,0.12)',
-          border: `1px solid ${status.startsWith('✓') ? 'rgba(74,219,162,0.35)' : 'rgba(255,80,80,0.35)'}`,
-          fontSize: 12, color: status.startsWith('✓') ? '#4adba2' : '#ff6060',
+          marginTop: 10, padding: '8px 12px', borderRadius: T.rSm,
+          background: T.surface,
+          border: `1px solid ${status.ok ? 'rgba(57,211,160,0.3)' : 'rgba(255,95,95,0.3)'}`,
+          fontSize: 12, color: status.ok ? T.positive : T.error,
         }}>
-          {status}
+          {status.text}
         </div>
       )}
     </div>

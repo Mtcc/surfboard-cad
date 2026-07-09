@@ -2,7 +2,9 @@ import { useState, useMemo } from 'react';
 import Viewport3D from './components/Viewport3D';
 import ParameterPanel from './components/ParameterPanel';
 import InfoPanel from './components/InfoPanel';
-import { WaveEngine } from './components/WaveEngine';
+import { Icon } from './components/Icon';
+import { T } from './theme';
+// Wave engine + physics parked for now — files retained under components/WaveEngine and physics/
 import { TEMPLATES } from './data/templates';
 import { calculateVolume } from './geometry/surfboardGeometry';
 
@@ -16,7 +18,6 @@ const DEFAULT_PARAMS = {
 export default function App() {
   const [params, setParams] = useState(DEFAULT_PARAMS);
   const [activeView, setActiveView] = useState('perspective');
-  const [showWaveEngine, setShowWaveEngine] = useState(false);
 
   const handleParamChange = (newParams) => {
     const lengthIn = newParams.lengthFt * 12 + (newParams.lengthIn_extra || 0);
@@ -73,42 +74,46 @@ export default function App() {
     <div style={{
       width: '100vw',
       height: '100vh',
-      background: '#0a0f1a',
-      color: '#fff',
-      fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+      background: T.bg,
+      color: T.text,
+      fontFamily: T.sans,
       display: 'flex',
       flexDirection: 'column',
       overflow: 'hidden',
     }}>
       {/* Header */}
       <header style={{
-        height: 48,
-        background: 'rgba(255,255,255,0.04)',
-        borderBottom: '1px solid rgba(255,255,255,0.08)',
+        height: 52,
+        background: T.bgPanel,
+        borderBottom: `1px solid ${T.border}`,
         display: 'flex',
         alignItems: 'center',
         padding: '0 20px',
         flexShrink: 0,
         gap: 24,
       }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <span style={{ fontSize: 20 }}>🏄</span>
-          <span style={{ fontWeight: 800, fontSize: 15, letterSpacing: '-0.02em' }}>Surfboard CAD</span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
+          <span style={{ color: T.accentText, display: 'flex' }}><Icon name="board" size={18} /></span>
+          <span style={{ fontWeight: 650, fontSize: 14.5, letterSpacing: '-0.01em', color: T.text }}>
+            Surfboard<span style={{ color: T.textDim, fontWeight: 500 }}>&nbsp;CAD</span>
+          </span>
           <span style={{
-            fontSize: 10,
+            fontSize: 9,
             fontWeight: 600,
-            background: 'rgba(68,136,204,0.25)',
-            color: '#4488cc',
-            padding: '2px 7px',
+            background: T.surface,
+            color: T.textFaint,
+            padding: '2px 6px',
             borderRadius: 4,
-            letterSpacing: '0.05em',
+            letterSpacing: '0.09em',
+            border: `1px solid ${T.border}`,
+            marginLeft: 2,
           }}>BETA</span>
         </div>
 
         <div style={{ flex: 1 }} />
 
         {/* Quick stats */}
-        <div style={{ display: 'flex', gap: 20, alignItems: 'center' }}>
+        <div style={{ display: 'flex', gap: 22, alignItems: 'center' }}>
           {[
             { label: 'Length', value: lengthLabel },
             { label: 'Width', value: `${params.widthIn}"` },
@@ -116,31 +121,18 @@ export default function App() {
             { label: 'Volume', value: `${volume.toFixed(1)}L`, highlight: true },
           ].map(({ label, value, highlight }) => (
             <div key={label} style={{ textAlign: 'center' }}>
-              <div style={{ fontSize: 9, color: 'rgba(255,255,255,0.35)', textTransform: 'uppercase', letterSpacing: '0.1em' }}>{label}</div>
+              <div style={{ fontSize: 8.5, color: T.textFaint, textTransform: 'uppercase', letterSpacing: '0.11em', marginBottom: 1 }}>{label}</div>
               <div style={{
                 fontSize: 13,
-                fontWeight: 700,
-                fontFamily: 'monospace',
-                color: highlight ? '#4adba2' : 'rgba(255,255,255,0.9)',
+                fontWeight: 600,
+                fontFamily: T.mono,
+                color: highlight ? T.positive : T.text,
               }}>{value}</div>
             </div>
           ))}
         </div>
 
         <div style={{ flex: 1 }} />
-
-        {/* Wave Engine / Surf Mode — single unified button */}
-        <button
-          onClick={() => setShowWaveEngine(true)}
-          style={{
-            ...btnStyle,
-            background: 'linear-gradient(135deg, #0d9488, #14b8a6)',
-            border: '1px solid rgba(20,184,166,0.5)',
-            color: '#fff',
-          }}
-        >
-          Surf Mode
-        </button>
 
         {/* Save / Load */}
         <div style={{ display: 'flex', gap: 8 }}>
@@ -232,28 +224,19 @@ export default function App() {
           <InfoPanel params={params} onChange={handleParamChange} />
         </div>
       </div>
-
-      {/* Wave Engine — unified wave preview + surf mode */}
-      {showWaveEngine && (
-        <WaveEngine
-          params={params}
-          volumeL={volume}
-          onClose={() => setShowWaveEngine(false)}
-        />
-      )}
     </div>
   );
 }
 
 const btnStyle = {
-  padding: '5px 14px',
-  borderRadius: 6,
-  border: '1px solid rgba(255,255,255,0.15)',
-  background: 'rgba(255,255,255,0.07)',
-  color: 'rgba(255,255,255,0.8)',
+  padding: '5px 13px',
+  borderRadius: T.rSm,
+  border: `1px solid ${T.border}`,
+  background: T.surface,
+  color: T.textDim,
   cursor: 'pointer',
   fontSize: 12,
-  fontWeight: 600,
+  fontWeight: 550,
   display: 'inline-flex',
   alignItems: 'center',
 };

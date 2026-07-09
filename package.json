@@ -12,7 +12,7 @@
   "dependencies": {
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
-    "three": "^0.183.2",
+    "three": "^0.185.1",
     "three-bvh-csg": "^0.0.18"
   },
   "devDependencies": {

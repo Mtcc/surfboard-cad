@@ -12,16 +12,78 @@
  *   Z = width    (centerline = 0, rails = ±W/2)
  */
 
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { CSS2DRenderer, CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { SMAAPass } from 'three/addons/postprocessing/SMAAPass.js';
 import { Brush, Evaluator, SUBTRACTION } from 'three-bvh-csg';
 import { generateSurfboardGeometry, inchesToMeters } from '../geometry/surfboardGeometry';
 import ConcaveZoneBar from './ConcaveZoneBar';
 import { DEFAULT_ZONES } from '../data/concavePresets';
+import { MasterScale } from './MasterScale';
+import { sampleBoard, stationList, fmtIn } from '../measure';
+import { T } from '../theme';
+
+// Guidelines only render in these locked, near-orthographic views
+const GUIDELINE_VIEWS = new Set(['top', 'bottom', 'side']);
 
 // Tail types that need CSG notch cutting
 const NOTCHED_TAILS = ['swallow', 'fish', 'wingedSwallow'];
+
+// ── Board finish defaults (glassed clearcoat + wood stringer) ──────────────
+const STRINGER_DEFAULTS = { widthIn: 0.25, color: 0x5c4327 };
+
+/**
+ * Glassed-board material: foam-white core under a physical clearcoat (the wet
+ * fiberglass sheen shapers read curves by), with a procedural wood stringer
+ * injected in-shader. The stringer paints wherever the surface is near the
+ * centerline (|z|≈0) AND faces up/down (deck or bottom, not the rails), so it
+ * traces both centerlines, follows the rocker, and fades out at the tips — no
+ * extra geometry needed.
+ */
+function makeBoardMaterial(params) {
+  const showStringer = params.showStringer !== false;
+  const stringerHalfM = inchesToMeters((params.stringerWidthIn ?? STRINGER_DEFAULTS.widthIn) / 2);
+  const woodColor = new THREE.Color(params.stringerColor ?? STRINGER_DEFAULTS.color);
+
+  const mat = new THREE.MeshPhysicalMaterial({
+    color: new THREE.Color(0xf6f4ef),   // warm white — reads as physical foam/glass
+    roughness: 0.42,                    // sanded foam beneath the gloss
+    metalness: 0.0,
+    clearcoat: 1.0,                     // the glassed resin shell
+    clearcoatRoughness: params.satinFinish ? 0.32 : 0.06, // gloss vs satin
+    envMapIntensity: 0.8,               // soft studio reflections without washing out the diffuse
+  });
+
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uStringerHalf  = { value: showStringer ? stringerHalfM : -1 };
+    shader.uniforms.uStringerColor = { value: woodColor };
+
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vLocalPos;\nvarying vec3 vLocalNrm;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvLocalPos = position;\nvLocalNrm = normal;');
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>',
+        '#include <common>\nvarying vec3 vLocalPos;\nvarying vec3 vLocalNrm;\nuniform float uStringerHalf;\nuniform vec3 uStringerColor;')
+      .replace('#include <color_fragment>',
+        `#include <color_fragment>
+        if (uStringerHalf > 0.0) {
+          float deckMask = smoothstep(0.30, 0.65, abs(vLocalNrm.y));      // deck/bottom only, skip rails
+          float feather  = uStringerHalf * 0.4;
+          float stripe   = 1.0 - smoothstep(uStringerHalf - feather, uStringerHalf + feather, abs(vLocalPos.z));
+          float grain    = 0.82 + 0.18 * sin(vLocalPos.x * 240.0);        // lengthwise wood grain
+          diffuseColor.rgb = mix(diffuseColor.rgb, uStringerColor * grain, deckMask * stripe);
+        }`);
+  };
+  mat.customProgramCacheKey = () => 'board_stringer';
+  return mat;
+}
 
 // Views that use the orthographic camera (true plan views)
 const ORTHO_VIEWS = new Set(['top', 'bottom']);
@@ -109,6 +171,24 @@ export default function Viewport3D({ params, activeView, onViewChange, onParamsC
   const paramsRef     = useRef(params);     // always-current params (avoids stale closures)
   const activeViewRef = useRef(activeView); // always-current view (for resize handler)
   const scaleRef      = useRef(1);          // camera scale factor (board length / baseline)
+  const composerRef   = useRef(null);       // EffectComposer (post-processing)
+  const renderPassRef = useRef(null);       // RenderPass — camera swapped on view change
+  const gtaoPassRef   = useRef(null);       // GTAO pass — camera swapped, disabled in plan views
+
+  const labelRendererRef  = useRef(null);   // CSS2DRenderer — world-anchored station labels
+  const guidelineGroupRef = useRef(null);   // THREE.Group of station lines + labels (in scene)
+  const samplerRef        = useRef(null);   // geometry sampler for current params (hover)
+  const raycasterRef      = useRef(new THREE.Raycaster());
+  const pointerRef        = useRef(new THREE.Vector2());
+  const animatingRef      = useRef(false);  // mirror of camAnimating for event listeners
+  const lockedAnglesRef   = useRef(null);   // { az, pol } of the current preset — detect orbit vs pan/zoom
+
+  // Measurement UI state
+  const [guidelinesOn, setGuidelinesOn] = useState(true);   // toggle (button + M), persists
+  const [camLocked,    setCamLocked]    = useState(true);   // false once user orbits
+  const [camAnimating, setCamAnimating] = useState(false);  // true during a view-switch tween
+  const [relockNonce,  setRelockNonce]  = useState(0);      // re-lock same view on button re-click
+  const [hover,        setHover]        = useState(null);   // hover readout near cursor
 
   // ── Scene initialisation (runs once) ──────────────────────────────────────
   useEffect(() => {
@@ -129,10 +209,21 @@ export default function Viewport3D({ params, activeView, onViewChange, onParamsC
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.4;
+    renderer.toneMappingExposure = 1.0;
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     el.appendChild(renderer.domElement);
     rendererRef.current = renderer;
+
+    // CSS2D label renderer — HTML labels anchored to 3D points (station labels).
+    // Constant screen size, tracks the board through pan/zoom automatically.
+    const labelRenderer = new CSS2DRenderer();
+    labelRenderer.setSize(W, H);
+    labelRenderer.domElement.style.position = 'absolute';
+    labelRenderer.domElement.style.top = '0';
+    labelRenderer.domElement.style.left = '0';
+    labelRenderer.domElement.style.pointerEvents = 'none';
+    el.appendChild(labelRenderer.domElement);
+    labelRendererRef.current = labelRenderer;
 
     // Environment map (async — no blocking)
     import('three/addons/environments/RoomEnvironment.js')
@@ -170,8 +261,22 @@ export default function Viewport3D({ params, activeView, onViewChange, onParamsC
     controls.update();
     controlsRef.current = controls;
 
-    // ── 3-point lighting rig ──
-    const keyLight = new THREE.DirectionalLight(0xfff4e8, 1.8);
+    // Unlock (hide guidelines) only when the user ROTATES — pan/zoom keep the
+    // world-anchored guidelines correct, so they stay. Compare the orbit angle
+    // against the locked preset; pan/zoom leave the angle unchanged.
+    controls.addEventListener('change', () => {
+      const la = lockedAnglesRef.current;
+      if (!la || animatingRef.current) return;
+      const daz = Math.abs(controls.getAzimuthalAngle() - la.az);
+      const dpol = Math.abs(controls.getPolarAngle() - la.pol);
+      if (daz > 0.02 || dpol > 0.02) setCamLocked(false);
+    });
+
+    // ── 3-point studio rig ──
+    // Tuned so a near-white (#f6f4ef) surface renders with readable form
+    // gradients rather than clipping to pure white. Key does the shaping; fill
+    // and ambient are kept low so the rocker/rail curvature stays visible.
+    const keyLight = new THREE.DirectionalLight(0xfff4e8, 1.2);
     keyLight.position.set(0.6, 2.2, 1.4);
     keyLight.castShadow = true;
     keyLight.shadow.mapSize.set(2048, 2048);
@@ -184,15 +289,15 @@ export default function Viewport3D({ params, activeView, onViewChange, onParamsC
     keyLight.shadow.bias = -0.0005;
     scene.add(keyLight);
 
-    const fillLight = new THREE.DirectionalLight(0xc8d8ff, 0.55);
+    const fillLight = new THREE.DirectionalLight(0xc8d8ff, 0.3);
     fillLight.position.set(-1.5, 0.8, -0.5);
     scene.add(fillLight);
 
-    const rimLight = new THREE.DirectionalLight(0x5599dd, 0.45);
+    const rimLight = new THREE.DirectionalLight(0x5599dd, 0.3);
     rimLight.position.set(0.3, -1.0, -1.8);
     scene.add(rimLight);
 
-    scene.add(new THREE.AmbientLight(0x203050, 0.8));
+    scene.add(new THREE.AmbientLight(0x2a3548, 0.48));
 
     // Ground plane — shadow receiver, NO grid
     const ground = new THREE.Mesh(
@@ -241,13 +346,51 @@ export default function Viewport3D({ params, activeView, onViewChange, onParamsC
     scene.add(guides);
     guidesRef.current = guides;
 
-    // Render loop — reads cameraRef.current so camera swaps take effect immediately
+    // Station guideline group — populated by the guideline effect
+    const guidelineGroup = new THREE.Group();
+    guidelineGroup.name = 'guidelines';
+    scene.add(guidelineGroup);
+    guidelineGroupRef.current = guidelineGroup;
+
+    // ── Post-processing pipeline ──────────────────────────────────────────
+    // RenderPass → GTAO (soft contact shading that reveals concaves + rail
+    // curvature) → OutputPass (ACES tone map + sRGB) → SMAA (edge AA). No bloom:
+    // the board is a diffuse product surface, not a light source. Tone mapping
+    // is applied by OutputPass, since intermediate passes render to linear targets.
+    const composer = new EffectComposer(renderer);
+    composer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    composer.setSize(W, H);
+
+    const renderPass = new RenderPass(scene, cameraRef.current);
+    composer.addPass(renderPass);
+    renderPassRef.current = renderPass;
+
+    const gtaoPass = new GTAOPass(scene, cameraRef.current, W, H);
+    gtaoPass.updateGtaoMaterial({
+      radius: 0.05,          // world units (~5cm) — tuned to board scale
+      distanceExponent: 1.0,
+      thickness: 0.05,
+      scale: 1.0,
+      samples: 16,
+      screenSpaceRadius: false,
+    });
+    gtaoPass.blendIntensity = 1.2; // make the contact shading clearly readable
+    composer.addPass(gtaoPass);
+    gtaoPassRef.current = gtaoPass;
+
+    composer.addPass(new OutputPass());
+    composer.addPass(new SMAAPass());
+
+    composerRef.current = composer;
+
+    // Render loop — composer reads renderPass.camera (swapped on view change)
     let running = true;
     function animate() {
       if (!running) return;
       frameRef.current = requestAnimationFrame(animate);
       controls.update();
-      renderer.render(scene, cameraRef.current);
+      composer.render();
+      labelRenderer.render(scene, cameraRef.current); // world-anchored station labels
     }
     animate();
 
@@ -260,16 +403,58 @@ export default function Viewport3D({ params, activeView, onViewChange, onParamsC
         sizeOrthoCam(orthoCamRef.current, paramsRef.current, W, H);
       }
       renderer.setSize(W, H);
+      composerRef.current?.setSize(W, H); // propagates to all passes
+      labelRenderer.setSize(W, H);
     };
     window.addEventListener('resize', onResize);
+
+    // Keyboard: M toggles guidelines
+    const onKey = (e) => {
+      if ((e.key === 'm' || e.key === 'M') && !e.metaKey && !e.ctrlKey) {
+        const tag = e.target?.tagName;
+        if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+        setGuidelinesOn(o => !o);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+
+    // Hover readout — raycast the board, report station values near the cursor
+    const onPointerMove = (e) => {
+      const mesh = meshRef.current, sampler = samplerRef.current, cam = cameraRef.current;
+      if (!mesh || !sampler || !cam) return;
+      const rect = el.getBoundingClientRect();
+      const px = e.clientX - rect.left, py = e.clientY - rect.top;
+      pointerRef.current.set((px / rect.width) * 2 - 1, -(py / rect.height) * 2 + 1);
+      raycasterRef.current.setFromCamera(pointerRef.current, cam);
+      const hit = raycasterRef.current.intersectObject(mesh, false)[0];
+      if (!hit) { setHover(null); return; }
+      const { L, Lm } = sampler;
+      const xIn = Math.max(0, Math.min(L, (hit.point.x + Lm / 2) / 0.0254));
+      setHover({
+        x: px, y: py,
+        width: sampler.widthAt(xIn),
+        distNose: xIn,
+        distTail: L - xIn,
+        rocker: sampler.rockerAt(xIn),
+        side: activeViewRef.current === 'side',
+      });
+    };
+    const onPointerLeave = () => setHover(null);
+    renderer.domElement.addEventListener('pointermove', onPointerMove);
+    renderer.domElement.addEventListener('pointerleave', onPointerLeave);
 
     return () => {
       running = false;
       cancelAnimationFrame(frameRef.current);
       window.removeEventListener('resize', onResize);
+      window.removeEventListener('keydown', onKey);
+      renderer.domElement.removeEventListener('pointermove', onPointerMove);
+      renderer.domElement.removeEventListener('pointerleave', onPointerLeave);
       controls.dispose();
+      composerRef.current?.dispose?.();
       renderer.dispose();
       if (el.contains(renderer.domElement)) el.removeChild(renderer.domElement);
+      if (el.contains(labelRenderer.domElement)) el.removeChild(labelRenderer.domElement);
     };
   }, []);
 
@@ -297,10 +482,14 @@ export default function Viewport3D({ params, activeView, onViewChange, onParamsC
       meshRef.current = null;
     }
 
-    // Update camera scale and reposition for current view
+    // Update camera scale and reposition — only when length (scale) actually
+    // changed, so width/thickness edits don't nudge the camera (keeps the
+    // measurement overlay aligned while dragging those sliders).
+    const prevScale = scaleRef.current;
     const scale = Math.max(1.0, inchesToMeters(params.lengthIn) / 1.7);
     scaleRef.current = scale;
-    if (!ORTHO_VIEWS.has(activeViewRef.current) && perspCamRef.current && controlsRef.current) {
+    if (Math.abs(scale - prevScale) > 1e-4 &&
+        !ORTHO_VIEWS.has(activeViewRef.current) && perspCamRef.current && controlsRef.current) {
       const preset = VIEW_PRESETS[activeViewRef.current];
       if (preset) {
         animateCameraTo(
@@ -571,21 +760,25 @@ export default function Viewport3D({ params, activeView, onViewChange, onParamsC
 
       geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
 
-      // Standard material for normal view
-      const mat = new THREE.MeshStandardMaterial({
-        color: new THREE.Color(0xf5f2ec),
-        roughness: 0.08,
-        metalness: 0.0,
-        envMapIntensity: 0.6,
-      });
+      // Glassed clearcoat material + procedural wood stringer (normal view)
+      const mat = makeBoardMaterial(params);
 
-      // Vertex color material for concave view
+      // Vertex-color material for the concave view. The colors ARE the depth
+      // data, so we add an emissive floor equal to the vertex color — the
+      // heatmap reads vividly regardless of the (deliberately dim) studio rig,
+      // while the lit component still gives a hint of 3D form.
       const concaveMat = new THREE.MeshStandardMaterial({
         vertexColors: true,
-        roughness: 0.3,
+        roughness: 0.55,
         metalness: 0.0,
-        envMapIntensity: 0.3,
+        envMapIntensity: 0.4,
       });
+      concaveMat.onBeforeCompile = (shader) => {
+        shader.fragmentShader = shader.fragmentShader.replace(
+          '#include <emissivemap_fragment>',
+          '#include <emissivemap_fragment>\n  totalEmissiveRadiance += vColor.rgb * 0.6;',
+        );
+      };
 
       // Use concave material if already in concave view
       const useConcave = activeViewRef.current === 'concave';
@@ -644,6 +837,10 @@ export default function Viewport3D({ params, activeView, onViewChange, onParamsC
     const controls = controlsRef.current;
     if (!controls) return;
 
+    setCamLocked(true);    // re-lock guidelines to this preset view
+    setCamAnimating(true); // hide guidelines until the camera settles
+    animatingRef.current = true;
+
     // Show guides only in top/bottom views
     if (guidesRef.current) {
       guidesRef.current.visible = ORTHO_VIEWS.has(activeView);
@@ -686,6 +883,11 @@ export default function Viewport3D({ params, activeView, onViewChange, onParamsC
       controls.enablePan    = true;
       controls.update();
 
+      // Ortho snaps instantly — settle immediately
+      setCamAnimating(false);
+      animatingRef.current = false;
+      lockedAnglesRef.current = { az: controls.getAzimuthalAngle(), pol: controls.getPolarAngle() };
+
     } else {
       // ── Perspective view ────────────────────────────────────────────────
       const perspCam = perspCamRef.current;
@@ -698,47 +900,173 @@ export default function Viewport3D({ params, activeView, onViewChange, onParamsC
       controls.enablePan    = true;
 
       const preset = VIEW_PRESETS[activeView];
-      if (preset) animateCameraTo(perspCam, controls, preset.pos.map(v => v * scaleRef.current), preset.tgt);
+      if (preset) {
+        animateCameraTo(
+          perspCam, controls, preset.pos.map(v => v * scaleRef.current), preset.tgt,
+          () => { // settle → record preset angle + let the guideline effect show lines
+            setCamAnimating(false);
+            animatingRef.current = false;
+            lockedAnglesRef.current = { az: controls.getAzimuthalAngle(), pol: controls.getPolarAngle() };
+          },
+        );
+      } else {
+        setCamAnimating(false);
+        animatingRef.current = false;
+      }
     }
-  }, [activeView]);
+
+    // Keep post-processing passes pointed at the active camera.
+    // GTAO's projection math is set up for perspective — disable it in the
+    // orthographic plan views (top/bottom), where contact shading matters least.
+    if (renderPassRef.current) renderPassRef.current.camera = cameraRef.current;
+    if (gtaoPassRef.current) {
+      gtaoPassRef.current.camera = cameraRef.current;
+      gtaoPassRef.current.enabled = !ORTHO_VIEWS.has(activeView);
+    }
+  }, [activeView, relockNonce]);
+
+  // Keep a geometry sampler current for the hover readout
+  useEffect(() => { samplerRef.current = sampleBoard(params); }, [params]);
+
+  // ── Station guidelines (world-space THREE.Line + CSS2D labels) ──────────────
+  // Rebuilt whenever params/view/lock state change. Lines live in the scene, so
+  // they move with the board through pan/zoom automatically.
+  useEffect(() => {
+    const grp = guidelineGroupRef.current;
+    if (!grp) return;
+
+    // clear old lines + label DOM
+    for (let i = grp.children.length - 1; i >= 0; i--) {
+      const c = grp.children[i];
+      if (c.userData.isLabel && c.element) c.element.remove();
+      if (c.geometry) c.geometry.dispose();
+      if (c.material) c.material.dispose();
+      grp.remove(c);
+    }
+
+    const show = guidelinesOn && camLocked && !camAnimating && GUIDELINE_VIEWS.has(activeView);
+    grp.visible = show;
+    if (!show) return;
+
+    const s = samplerRef.current || sampleBoard(params);
+    const { L, Lm } = s;
+    const wx = (xIn) => inchesToMeters(xIn) - Lm / 2;
+    const isSide = activeView === 'side';
+
+    let maxHalf = 0, maxDeck = 0;
+    for (const st of stationList(L)) {
+      maxHalf = Math.max(maxHalf, s.halfWidthAt(st));
+      maxDeck = Math.max(maxDeck, s.rockerRawAt(st) + s.thickAt(st));
+    }
+    const spanZ = inchesToMeters(maxHalf) + 0.03;
+    const yTop = inchesToMeters(maxDeck) + 0.03;
+
+    for (const st of stationList(L)) {
+      const x = wx(st);
+      let a, b, labelPos, text;
+      if (isSide) {
+        a = new THREE.Vector3(x, -0.01, 0);
+        b = new THREE.Vector3(x, inchesToMeters(maxDeck) + 0.02, 0);
+        labelPos = new THREE.Vector3(x, -0.03, 0);           // below the board
+        text = fmtIn(s.rockerAt(st));                        // rocker height at station
+      } else {
+        a = new THREE.Vector3(x, yTop, -spanZ);
+        b = new THREE.Vector3(x, yTop, spanZ);
+        labelPos = new THREE.Vector3(x, yTop, spanZ + 0.02); // outside the outline
+        text = fmtIn(s.widthAt(st));                         // width at station
+      }
+
+      const line = new THREE.Line(
+        new THREE.BufferGeometry().setFromPoints([a, b]),
+        new THREE.LineBasicMaterial({ color: 0x6b7280, transparent: true, opacity: 0.4, depthTest: false }),
+      );
+      line.renderOrder = 999;
+      grp.add(line);
+
+      const div = document.createElement('div');
+      div.textContent = text;
+      div.style.cssText = 'font:10px ui-monospace,Menlo,monospace;color:#c9ced6;background:rgba(10,12,16,0.82);border:1px solid rgba(255,255,255,0.08);border-radius:4px;padding:1px 5px;white-space:nowrap;';
+      const label = new CSS2DObject(div);
+      label.position.copy(labelPos);
+      label.userData.isLabel = true;
+      grp.add(label);
+    }
+  }, [guidelinesOn, camLocked, camAnimating, activeView, params]);
 
   return (
     <div style={{ width: '100%', height: '100%', position: 'relative' }}>
       {/* 3D Canvas */}
       <div ref={mountRef} style={{ width: '100%', height: '100%' }} />
 
+      {/* Persistent overall dimensions — always visible, never moves with camera */}
+      <MasterScale params={params} />
+
+      {/* Hover readout — live station values near the cursor */}
+      {hover && (
+        <div style={{
+          position: 'absolute', left: hover.x + 14, top: hover.y + 14, zIndex: 7,
+          pointerEvents: 'none',
+          background: 'rgba(12,15,20,0.92)', border: `1px solid ${T.border}`,
+          borderRadius: T.rSm, padding: '6px 9px',
+          fontFamily: T.mono, fontSize: 11, color: T.text, lineHeight: 1.5,
+          whiteSpace: 'nowrap', backdropFilter: 'blur(6px)',
+        }}>
+          <div>Width <span style={{ color: T.accentText }}>{fmtIn(hover.width)}</span></div>
+          {hover.side && <div>Rocker <span style={{ color: T.accentText }}>{fmtIn(hover.rocker)}</span></div>}
+          <div style={{ color: T.textDim, fontSize: 10, marginTop: 2 }}>
+            nose {fmtIn(hover.distNose)} · tail {fmtIn(hover.distTail)}
+          </div>
+        </div>
+      )}
+
       {/* View switcher */}
       <div style={{
         position: 'absolute', bottom: 16, left: '50%', transform: 'translateX(-50%)',
-        display: 'flex', gap: 4,
-        background: 'rgba(10,15,25,0.88)', padding: '6px 10px',
-        borderRadius: 10, border: '1px solid rgba(68,136,204,0.25)',
-        backdropFilter: 'blur(8px)',
+        display: 'flex', gap: 2, alignItems: 'center',
+        background: 'rgba(12,15,20,0.72)', padding: 4,
+        borderRadius: T.rMd, border: `1px solid ${T.border}`,
+        backdropFilter: 'blur(12px)',
       }}>
         {Object.entries(VIEW_LABELS).map(([view, label]) => (
           <button
             key={view}
-            onClick={() => onViewChange(view)}
+            onClick={() => { setRelockNonce(n => n + 1); onViewChange(view); }}
             style={{
-              padding: '4px 10px', borderRadius: 6, border: 'none',
-              cursor: 'pointer', fontSize: 11, fontWeight: 700, letterSpacing: '0.05em',
-              background: activeView === view
-                ? 'linear-gradient(135deg,#2255aa,#4488cc)'
-                : 'rgba(255,255,255,0.07)',
-              color: activeView === view ? '#fff' : 'rgba(255,255,255,0.5)',
-              transition: 'all 0.18s',
-              boxShadow: activeView === view ? '0 2px 8px rgba(68,136,204,0.4)' : 'none',
+              padding: '5px 11px', borderRadius: T.rSm, border: 'none',
+              cursor: 'pointer', fontSize: 11, fontWeight: 550, letterSpacing: '0.02em',
+              background: activeView === view ? T.accentSurface : 'transparent',
+              color: activeView === view ? T.accentText : T.textDim,
+              transition: 'all 0.15s',
             }}
           >
             {label}
           </button>
         ))}
+
+        {/* divider */}
+        <div style={{ width: 1, height: 18, background: T.border, margin: '0 3px' }} />
+
+        {/* Guidelines toggle (M) — active only in top/bottom/side views */}
+        <button
+          onClick={() => setGuidelinesOn(o => !o)}
+          title="Toggle guidelines (M)"
+          style={{
+            padding: '5px 11px', borderRadius: T.rSm, border: 'none',
+            cursor: 'pointer', fontSize: 11, fontWeight: 550, letterSpacing: '0.02em',
+            background: guidelinesOn ? T.accentSurface : 'transparent',
+            color: guidelinesOn ? T.accentText : T.textDim,
+            opacity: GUIDELINE_VIEWS.has(activeView) ? 1 : 0.4,
+            transition: 'all 0.15s',
+          }}
+        >
+          Guides
+        </button>
       </div>
 
       {/* Context hint or Depth legend */}
       {activeView === 'concave' ? (
         <div style={{
-          position: 'absolute', top: 12, right: 14,
+          position: 'absolute', top: 12, left: 14,
           background: 'rgba(10,15,25,0.85)',
           borderRadius: 8,
           padding: '8px 12px',
@@ -770,9 +1098,9 @@ export default function Viewport3D({ params, activeView, onViewChange, onParamsC
         </div>
       ) : (
         <div style={{
-          position: 'absolute', top: 12, right: 14,
+          position: 'absolute', bottom: 16, left: 16,
           fontSize: 10.5, color: 'rgba(255,255,255,0.22)',
-          lineHeight: 1.7, textAlign: 'right',
+          lineHeight: 1.7, textAlign: 'left',
         }}>
           {ORTHO_VIEWS.has(activeView)
             ? 'Scroll to zoom · Right-drag to pan'

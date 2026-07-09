@@ -7,12 +7,14 @@
 import { useState, useCallback } from 'react';
 import { validateParam, detectBoardType, autoSuggest, BOARD_CONSTRAINTS } from '../data/constraints';
 import { REFERENCE_OUTLINES, lerpRefCurve } from '../geometry/surfboardGeometry';
+import { Icon } from './Icon';
+import { T, microLabel } from '../theme';
 
 // ─── Status indicator dot ────────────────────────────────────────────────────
 const STATUS_COLOR = {
-  ok:   '#4adba2',
-  warn: '#f0c040',
-  error:'#ff5555',
+  ok:   T.positive,
+  warn: T.warn,
+  error: T.error,
 };
 
 function StatusDot({ status, message }) {
@@ -24,21 +26,20 @@ function StatusDot({ status, message }) {
         onMouseEnter={() => setHovered(true)}
         onMouseLeave={() => setHovered(false)}
         style={{
-          width: 7, height: 7, borderRadius: '50%',
+          width: 6, height: 6, borderRadius: '50%',
           background: STATUS_COLOR[status],
-          marginLeft: 5, cursor: 'help', flexShrink: 0,
-          boxShadow: `0 0 6px ${STATUS_COLOR[status]}88`,
+          marginLeft: 6, cursor: 'help', flexShrink: 0,
         }}
       />
       {hovered && message && (
         <div style={{
-          position: 'absolute', bottom: '120%', left: 0,
-          background: '#1a2535',
-          border: `1px solid ${STATUS_COLOR[status]}55`,
-          borderRadius: 6, padding: '6px 9px',
-          fontSize: 11, color: 'rgba(255,255,255,0.82)',
+          position: 'absolute', bottom: '130%', left: 0,
+          background: '#161a22',
+          border: `1px solid ${T.borderStrong}`,
+          borderRadius: T.rSm, padding: '7px 10px',
+          fontSize: 11, color: T.text,
           whiteSpace: 'nowrap', zIndex: 100,
-          boxShadow: '0 4px 16px rgba(0,0,0,0.5)',
+          boxShadow: '0 8px 24px rgba(0,0,0,0.55)',
           maxWidth: 240, lineHeight: 1.45,
           minWidth: 160,
         }}>
@@ -52,21 +53,18 @@ function StatusDot({ status, message }) {
 // ─── Slider control ──────────────────────────────────────────────────────────
 function Slider({ label, value, min, max, step, unit, onChange, displayValue, status, statusMsg, disabled }) {
   const display = displayValue !== undefined ? displayValue : `${value}${unit || ''}`;
-  const trackColor = status === 'error' ? '#ff555540'
-                   : status === 'warn'  ? '#f0c04030'
-                   : 'rgba(68,136,204,0.15)';
   return (
     <div style={{ marginBottom: 11 }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 3 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
         <div style={{ display: 'flex', alignItems: 'center' }}>
-          <span style={{ fontSize: 11.5, color: disabled ? 'rgba(255,255,255,0.35)' : 'rgba(255,255,255,0.72)' }}>
+          <span style={{ fontSize: 11.5, color: disabled ? T.textFaint : T.textDim }}>
             {label}
           </span>
           <StatusDot status={status || 'ok'} message={statusMsg} />
         </div>
         <span style={{
-          fontSize: 12, fontWeight: 700, fontFamily: 'monospace',
-          color: STATUS_COLOR[status] || '#4488cc',
+          fontSize: 12, fontWeight: 600, fontFamily: T.mono,
+          color: STATUS_COLOR[status] || T.text,
         }}>
           {display}
         </span>
@@ -80,7 +78,7 @@ function Slider({ label, value, min, max, step, unit, onChange, displayValue, st
           disabled={disabled}
           style={{
             width: '100%',
-            accentColor: STATUS_COLOR[status] || '#4488cc',
+            accentColor: STATUS_COLOR[status] || T.accent,
             opacity: disabled ? 0.4 : 1,
             cursor: disabled ? 'not-allowed' : 'pointer',
           }}
@@ -94,20 +92,20 @@ function Slider({ label, value, min, max, step, unit, onChange, displayValue, st
 function Select({ label, value, options, onChange }) {
   return (
     <div style={{ marginBottom: 11 }}>
-      <div style={{ marginBottom: 3 }}>
-        <span style={{ fontSize: 11.5, color: 'rgba(255,255,255,0.72)' }}>{label}</span>
+      <div style={{ marginBottom: 4 }}>
+        <span style={{ fontSize: 11.5, color: T.textDim }}>{label}</span>
       </div>
       <select
         value={value}
         onChange={e => onChange(e.target.value)}
         style={{
-          width: '100%', background: 'rgba(255,255,255,0.07)',
-          border: '1px solid rgba(255,255,255,0.14)', borderRadius: 5,
-          color: '#fff', padding: '5px 8px', fontSize: 12, fontFamily: 'inherit',
+          width: '100%', background: T.surface,
+          border: `1px solid ${T.border}`, borderRadius: T.rSm,
+          color: T.text, padding: '6px 8px', fontSize: 12, fontFamily: 'inherit',
         }}
       >
         {options.map(([val, lbl]) => (
-          <option key={val} value={val} style={{ background: '#0d1520' }}>{lbl}</option>
+          <option key={val} value={val} style={{ background: T.bg }}>{lbl}</option>
         ))}
       </select>
     </div>
@@ -122,15 +120,20 @@ function Section({ title, children, defaultOpen = true, badge }) {
       <div
         onClick={() => setOpen(o => !o)}
         style={{
-          fontSize: 10.5, fontWeight: 700, textTransform: 'uppercase',
-          letterSpacing: '0.09em', color: '#4488cc',
-          borderBottom: '1px solid rgba(68,136,204,0.2)',
-          paddingBottom: 6, marginBottom: open ? 10 : 0,
+          ...microLabel,
+          color: T.textDim,
+          borderBottom: `1px solid ${T.border}`,
+          paddingBottom: 7, marginBottom: open ? 11 : 0,
           cursor: 'pointer', display: 'flex', justifyContent: 'space-between', alignItems: 'center',
         }}
       >
-        <span>{title}{badge && <span style={{ marginLeft: 6, color: badge.color, fontSize: 10 }}>{badge.text}</span>}</span>
-        <span style={{ fontSize: 12, color: 'rgba(255,255,255,0.25)' }}>{open ? '▾' : '▸'}</span>
+        <span style={{ display: 'inline-flex', alignItems: 'center' }}>
+          {title}
+          {badge && <span style={{ marginLeft: 7, width: 6, height: 6, borderRadius: '50%', background: badge.color, display: 'inline-block' }} />}
+        </span>
+        <span style={{ color: T.textMuted, display: 'flex' }}>
+          <Icon name={open ? 'chevronDown' : 'chevronRight'} size={13} />
+        </span>
       </div>
       {open && <div>{children}</div>}
     </div>
@@ -142,32 +145,32 @@ function SuggestBanner({ suggestions, onApply, onDismiss }) {
   if (!suggestions || suggestions.length === 0) return null;
   return (
     <div style={{
-      background: 'rgba(74,219,162,0.08)',
-      border: '1px solid rgba(74,219,162,0.25)',
-      borderRadius: 7, padding: '8px 10px', marginBottom: 10,
+      background: T.accentSurface,
+      border: `1px solid ${T.accentBorder}`,
+      borderRadius: T.rMd, padding: '9px 11px', marginBottom: 10,
     }}>
-      <div style={{ fontSize: 10.5, color: '#4adba2', fontWeight: 700, marginBottom: 5 }}>
-        Suggested adjustments:
+      <div style={{ fontSize: 10.5, color: T.accentText, fontWeight: 600, marginBottom: 6 }}>
+        Suggested adjustments
       </div>
       {suggestions.map((s, i) => (
         <div key={i} style={{
-          fontSize: 11, color: 'rgba(255,255,255,0.6)', marginBottom: 4,
+          fontSize: 11, color: T.textDim, marginBottom: 4,
           display: 'flex', justifyContent: 'space-between', alignItems: 'center',
         }}>
-          <span>{s.key}: <strong style={{ color: '#4adba2' }}>{s.value}"</strong></span>
-          <span style={{ fontSize: 10, color: 'rgba(255,255,255,0.35)' }}>{s.reason}</span>
+          <span>{s.key}: <strong style={{ color: T.accentText, fontWeight: 600 }}>{s.value}"</strong></span>
+          <span style={{ fontSize: 10, color: T.textFaint }}>{s.reason}</span>
         </div>
       ))}
-      <div style={{ display: 'flex', gap: 6, marginTop: 7 }}>
+      <div style={{ display: 'flex', gap: 6, marginTop: 8 }}>
         <button onClick={onApply} style={{
-          padding: '3px 10px', borderRadius: 5, border: 'none',
-          background: '#4adba2', color: '#0d1520', fontSize: 11,
-          fontWeight: 700, cursor: 'pointer',
+          padding: '4px 11px', borderRadius: T.rSm, border: 'none',
+          background: T.accent, color: '#fff', fontSize: 11,
+          fontWeight: 600, cursor: 'pointer',
         }}>Apply All</button>
         <button onClick={onDismiss} style={{
-          padding: '3px 8px', borderRadius: 5,
-          border: '1px solid rgba(255,255,255,0.12)', background: 'transparent',
-          color: 'rgba(255,255,255,0.4)', fontSize: 11, cursor: 'pointer',
+          padding: '4px 9px', borderRadius: T.rSm,
+          border: `1px solid ${T.border}`, background: 'transparent',
+          color: T.textDim, fontSize: 11, cursor: 'pointer',
         }}>Dismiss</button>
       </div>
     </div>
@@ -179,12 +182,12 @@ function BoardTypeTag({ boardType, constraints }) {
   if (!constraints) return null;
   return (
     <div style={{
-      fontSize: 10, fontWeight: 700, textTransform: 'uppercase',
-      letterSpacing: '0.08em', color: '#4488cc',
-      background: 'rgba(68,136,204,0.12)',
-      border: '1px solid rgba(68,136,204,0.25)',
-      borderRadius: 5, padding: '3px 8px', display: 'inline-block',
-      marginBottom: 12,
+      fontSize: 10, fontWeight: 600, textTransform: 'uppercase',
+      letterSpacing: '0.08em', color: T.accentText,
+      background: T.accentSurface,
+      border: `1px solid ${T.accentBorder}`,
+      borderRadius: T.rSm, padding: '3px 9px', display: 'inline-block',
+      marginBottom: 13,
     }}>
       {constraints.label || boardType}
     </div>
@@ -226,13 +229,15 @@ const PARAM_VIEW_MAP = {
   noseWidth1: 'top',
   noseWidth3: 'top',
   noseWidth6: 'top',
+  noseWidth9: 'top',
   noseWidth12: 'top',
   noseWidth18: 'top',
   noseWidth24: 'top',
+  tailWidthIn: 'top',
   tailWidth1: 'top',
   tailWidth3: 'top',
   tailWidth6: 'top',
-  tailWidth12: 'top',
+  tailWidth9: 'top',
   tailWidth18: 'top',
   tailWidth24: 'top',
 };
@@ -375,10 +380,7 @@ export default function ParameterPanel({ params, onChange, onViewChange }) {
         </div>
 
         {/* Nose stations */}
-        <div style={{ fontSize: 10, color: '#4488cc', fontWeight: 600, marginBottom: 6, marginTop: 8 }}>
-          FROM NOSE
-        </div>
-        {[1, 3, 6, 12, 18, 24].map(station => {
+        {[1, 3, 6, 9, 12, 18, 24].map(station => {
           const key = `noseWidth${station}`;
           const refCurve = REFERENCE_OUTLINES[boardType] || REFERENCE_OUTLINES.midLength;
           const refVal = lerpRefCurve(refCurve, station / L) * params.widePointWidthIn;
@@ -386,7 +388,7 @@ export default function ParameterPanel({ params, onChange, onViewChange }) {
           return (
             <Slider
               key={key}
-              label={`${station}"`}
+              label={`Nose ${station}"`}
               value={val}
               min={2} max={params.widePointWidthIn} step={0.01}
               displayValue={`${val.toFixed(2)}"`}
@@ -395,20 +397,17 @@ export default function ParameterPanel({ params, onChange, onViewChange }) {
           );
         })}
 
-        {/* Tail stations — 1/3/6" are inside the tail curve zone so only 12/18/24 are shown */}
-        <div style={{ fontSize: 10, color: '#44aa88', fontWeight: 600, marginBottom: 6, marginTop: 12 }}>
-          FROM TAIL
-        </div>
-        {[12, 18, 24].map(station => {
+        {/* Tail stations */}
+        <div style={{ borderTop: '1px solid rgba(255,255,255,0.06)', margin: '10px 0 10px' }} />
+        {[1, 3, 6, 9, 12, 18, 24].map(station => {
           const refCurve = REFERENCE_OUTLINES[boardType] || REFERENCE_OUTLINES.midLength;
-          const refVal = lerpRefCurve(refCurve, (L - station) / L) * params.widePointWidthIn;
-          // station 12 maps to tailWidthIn (what the geometry reads for tail curve scaling)
           const key = station === 12 ? 'tailWidthIn' : `tailWidth${station}`;
+          const refVal = lerpRefCurve(refCurve, (L - station) / L) * params.widePointWidthIn;
           const val = params[key] ?? refVal;
           return (
             <Slider
               key={key}
-              label={`${station}"`}
+              label={`Tail ${station}"`}
               value={val}
               min={2} max={params.widePointWidthIn} step={0.01}
               displayValue={`${val.toFixed(2)}"`}
@@ -504,12 +503,12 @@ export default function ParameterPanel({ params, onChange, onViewChange }) {
           style={{
             width: '100%',
             padding: '10px 14px',
-            borderRadius: 6,
-            border: '1px solid rgba(68,136,204,0.4)',
-            background: 'linear-gradient(135deg, rgba(68,136,204,0.2), rgba(68,136,204,0.1))',
-            color: '#4488cc',
-            fontSize: 11,
-            fontWeight: 700,
+            borderRadius: T.rSm,
+            border: `1px solid ${T.accentBorder}`,
+            background: T.accentSurface,
+            color: T.accentText,
+            fontSize: 11.5,
+            fontWeight: 550,
             cursor: 'pointer',
             display: 'flex',
             alignItems: 'center',
@@ -517,7 +516,7 @@ export default function ParameterPanel({ params, onChange, onViewChange }) {
             gap: 8,
           }}
         >
-          <span style={{ fontSize: 14 }}>🎨</span>
+          <Icon name="layers" size={15} />
           Edit Concave Zones in 3D View
         </button>
       </Section>
@@ -616,10 +615,10 @@ export default function ParameterPanel({ params, onChange, onViewChange }) {
             <div><span style={{ color: 'rgba(255,255,255,0.55)' }}>Tail rocker:</span> {C.tailRockerIn.ideal[0]}–{C.tailRockerIn.ideal[1]}"</div>
             <div><span style={{ color: 'rgba(255,255,255,0.55)' }}>Volume:</span> {C.volumeL.ideal[0]}–{C.volumeL.ideal[1]}L</div>
           </div>
-          <div style={{ marginTop: 8, fontSize: 10, display: 'flex', gap: 10 }}>
-            <span><span style={{ color: '#4adba2' }}>●</span> Ideal</span>
-            <span><span style={{ color: '#f0c040' }}>●</span> Unusual</span>
-            <span><span style={{ color: '#ff5555' }}>●</span> Out of range</span>
+          <div style={{ marginTop: 10, fontSize: 10, display: 'flex', gap: 12, color: T.textDim }}>
+            <span><span style={{ color: T.positive }}>●</span> Ideal</span>
+            <span><span style={{ color: T.warn }}>●</span> Unusual</span>
+            <span><span style={{ color: T.error }}>●</span> Out of range</span>
           </div>
         </Section>
       )}

@@ -391,37 +391,50 @@ export function generateOutline(params) {
   const widePoint = widePointIn || L * 0.5;
 
   // Station positions from nose/tail
-  const STATIONS = [1, 3, 6, 12, 18, 24];
+  const NOSE_STATIONS = [1, 3, 6, 9, 12, 18, 24];
+  const TAIL_BODY_STATIONS = [18, 24]; // beyond tail curve zone, in body outline
 
   // Build nose station control points
-  // Default widths use reference curve if not specified
-  const noseStations = STATIONS.map(s => {
+  const noseStations = NOSE_STATIONS.map(s => {
     const key = `noseWidth${s}`;
     const refW = lerpRefCurve(curve, s / L) * widePointWidthIn;
     const w = params[key] !== undefined ? params[key] : refW;
-    return { x: s, w: w / 2 }; // half-width
+    return { x: s, w: w / 2 };
   });
 
-  // Build tail station control points (only for stations beyond tail curve zone)
-  const tailStations = STATIONS.filter(s => s > 12).map(s => {
+  // Build body outline tail stations (18", 24" from tail — outside tail curve zone)
+  const tailBodyStations = TAIL_BODY_STATIONS.map(s => {
     const key = `tailWidth${s}`;
     const refW = lerpRefCurve(curve, (L - s) / L) * widePointWidthIn;
     const w = params[key] !== undefined ? params[key] : refW;
-    return { x: L - s, w: w / 2 }; // half-width
-  }).reverse(); // sort by x ascending
+    return { x: L - s, w: w / 2 };
+  }).reverse();
 
-  // Get tail width at 12" (the primary tail width param) - this scales the tail curve
+  // Get tail width at 12" — primary scale for tail curve
   const tailWidth12 = params.tailWidthIn !== undefined ? params.tailWidthIn / 2 :
     lerpRefCurve(curve, (L - 12) / L) * halfMaxWidth;
 
-  // Add tip points and wide point (tail tip now comes from curve)
+  // Build tail override stations (0–12" from tail).
+  // User values take priority; fall back to tail curve shape defaults.
+  const TAIL_CURVE_STATIONS = [1, 3, 6, 9, 12];
   const tailTipWidth = tailCurve[0].w * tailWidth12;
+  const tailOverrideStations = [
+    { x: 0, w: tailTipWidth }, // tip always from tail curve
+    ...TAIL_CURVE_STATIONS.map(s => {
+      const key = s === 12 ? 'tailWidthIn' : `tailWidth${s}`;
+      const curveHW = stationSpline(tailCurve, s) * tailWidth12;
+      const w = params[key] !== undefined ? params[key] / 2 : curveHW;
+      return { x: s, w };
+    }),
+  ]; // x = distance from tail tip
+
   const allStations = [
     { x: 0, w: halfMaxWidth * noseConfig.tipWidth * 0.5 }, // nose tip
     ...noseStations,
     { x: widePoint, w: halfMaxWidth }, // wide point
-    ...tailStations,
-    { x: L, w: tailTipWidth }, // tail tip from curve definition
+    ...tailBodyStations,
+    { x: L - 12, w: tailWidth12 }, // anchor at tail blend zone start
+    { x: L, w: tailTipWidth },      // tail tip
   ].sort((a, b) => a.x - b.x);
 
   // Remove duplicates (keep first)
@@ -447,18 +460,14 @@ export function generateOutline(params) {
       hw = hwTip + (hw2 - hwTip) * Math.pow(tipProgress, noseConfig.curveExp);
     }
 
-    // ── TAIL (last 12") — use tail curve definition ───────────────────────
+    // ── TAIL (last 12") — use override stations (user values or tail curve defaults)
     const xFromTail = L - xIn;
     if (xFromTail <= 12) {
-      // Interpolate the tail curve at this position
-      const tailHW = stationSpline(tailCurve, xFromTail) * tailWidth12;
-
-      // Blend from body outline to tail curve between 12" and 8" from tail
+      const tailHW = stationSpline(tailOverrideStations, xFromTail);
       if (xFromTail > 8) {
-        const blendT = (xFromTail - 8) / 4; // 0 at 8", 1 at 12"
+        const blendT = (xFromTail - 8) / 4; // blend body→tail between 8–12"
         hw = tailHW + (hw - tailHW) * blendT;
       } else {
-        // Full tail curve control in last 8"
         hw = tailHW;
       }
     }
