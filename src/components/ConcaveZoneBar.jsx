@@ -590,17 +590,17 @@ export default function ConcaveZoneBar({ zones, onChange, visible }) {
                 min={0}
                 max={25}
                 step={1}
-                value={zoneList[selectedBlend + 1].blend || 5}
+                value={zoneList[selectedBlend + 1].blend ?? 5}
                 onChange={(e) => updateZone(zoneList[selectedBlend + 1].id, { blend: parseInt(e.target.value) })}
                 style={{ width: 120, accentColor: '#aa88cc' }}
               />
               <span style={{ fontSize: 11, fontWeight: 700, color: '#aa88cc', minWidth: 30 }}>
-                {zoneList[selectedBlend + 1].blend || 5}%
+                {zoneList[selectedBlend + 1].blend ?? 5}%
               </span>
             </div>
           </div>
           <div style={{ fontSize: 9, color: 'rgba(255,255,255,0.35)', marginTop: 6 }}>
-            How far the transition extends into each zone. 0% = hard edge, 25% = smooth gradient.
+            How far the transition extends into each zone. 0% = quick, 25% = long and gradual.
           </div>
         </div>
       )}

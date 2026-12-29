@@ -20,7 +20,9 @@ export const MasterScale = memo(function MasterScale({ params }) {
 
   const rows = [
     ['Length', fmtFtIn(L)],
-    ['Width', fmtIn2(params.widePointWidthIn ?? params.widthIn)],
+    ['Width', fmtIn2(params.widthIn)],
+    ['Nose 12"', fmtIn2(g.widthAt(12))],
+    ['Tail 12"', fmtIn2(g.widthAt(L - 12))],
     ['Thickness', fmtIn2(params.thicknessIn)],
     ['Nose rocker', fmtIn2(g.rockerAt(0))],
     ['Tail rocker', fmtIn2(g.rockerAt(L))],

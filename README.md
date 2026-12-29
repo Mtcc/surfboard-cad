@@ -1,16 +1,25 @@
-# React + Vite
+# Surfboard CAD
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+Design a surfboard in the browser and export it for 3D printing, templates or CNC foam cutting.
 
-Currently, two official plugins are available:
+    npm install
+    npm run dev     # run the app
+    npm test        # check dimensions, volume, exports and guardrails
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Babel](https://babeljs.io/) (or [oxc](https://oxc.rs) when used in [rolldown-vite](https://vite.dev/guide/rolldown)) for Fast Refresh
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/) for Fast Refresh
+## How it fits together
 
-## React Compiler
+- `src/geometry/boardModel.js`: the exact shape. The view, measurements, volume and exports all read from it.
+- `src/geometry/bottomContour.js`: concaves, vee and channels.
+- `src/design/rules.js`: guardrails (repair, slider limits, design check).
+- `src/export/`: STL (mm), DXF (inches), G-code (mm), JSON.
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+## How things are measured
 
-## Expanding the ESLint configuration
+- Nose and tail width: 12" from each end.
+- Thickness: on the stringer.
+- Rocker: bottom at the stringer, above the level flat spot.
 
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and [`typescript-eslint`](https://typescript-eslint.io) in your project.
+## G-code
+
+The G-code has only been checked in a software simulation, never on a machine.
+Always run it in a CNC simulator, then as an air cut, before cutting foam.

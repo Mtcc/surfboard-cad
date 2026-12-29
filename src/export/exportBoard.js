@@ -1,237 +1,129 @@
 /**
- * Export module for surfboard designs
- * Supports: STL, DXF, G-code, JSON
+ * Exports: STL, DXF, G-code, JSON. All are built from the same board model that
+ * is drawn on screen. build* functions are pure so they can be tested.
  */
+import { getBoard, openEdges } from '../geometry/boardModel.js';
+import { checkDesign } from '../design/rules.js';
+import { buildGCode } from './gcode.js';
 
-import { generateOutline, generateRocker, generateThickness, generateSurfboardGeometry } from '../geometry/surfboardGeometry';
+const MM = 25.4;
 
-function downloadBlob(blob, filename) {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  a.click();
-  URL.revokeObjectURL(url);
+export function fileBase(p) {
+  const n = (v) => String(Math.round(v * 100) / 100).replace('.', '-');
+  return `surfboard_${p.lengthFt}ft${n(p.lengthIn_extra || 0)}_${n(p.widthIn)}x${n(p.thicknessIn)}`;
 }
 
-function downloadText(text, filename, mimeType = 'text/plain') {
-  const blob = new Blob([text], { type: mimeType });
-  downloadBlob(blob, filename);
-}
+/** Binary STL in mm, Z up, nose at X=0, resting on Z=0, normals outward. */
+export function buildSTL(params) {
+  const { mesh } = getBoard(params);
+  if (openEdges(mesh)) throw new Error('The 3D shape is not closed, so the STL was not made.');
+  const { positions: p, indices: t } = mesh;
+  let low = Infinity;
+  for (let i = 1; i < p.length; i += 3) low = Math.min(low, p[i]);
+  // Model (x, height, z) -> file (x, -z, height) keeps the triangles facing out
+  const at = (i) => [p[i * 3] * MM, -p[i * 3 + 2] * MM, (p[i * 3 + 1] - low) * MM];
 
-/**
- * Export STL binary format
- */
-function exportSTL(params) {
-  const geometry = generateSurfboardGeometry(params);
-  geometry.computeVertexNormals();
-
-  const positionAttr = geometry.getAttribute('position');
-  const normalAttr = geometry.getAttribute('normal');
-  const index = geometry.getIndex();
-
-  const triangleCount = index ? index.count / 3 : positionAttr.count / 3;
-  const buffer = new ArrayBuffer(84 + triangleCount * 50);
-  const view = new DataView(buffer);
-
-  // Header (80 bytes)
-  const header = `Surfboard CAD Export - ${new Date().toISOString()}`;
-  for (let i = 0; i < 80; i++) {
-    view.setUint8(i, i < header.length ? header.charCodeAt(i) : 0);
+  const tris = [];
+  for (let i = 0; i < t.length; i += 3) {
+    const a = at(t[i]), b = at(t[i + 1]), c = at(t[i + 2]);
+    const u = b.map((v, k) => v - a[k]), w = c.map((v, k) => v - a[k]);
+    const n = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]];
+    const len = Math.hypot(...n) || 1;
+    tris.push([n.map(v => v / len), a, b, c]);
   }
+  const buf = new ArrayBuffer(84 + tris.length * 50), view = new DataView(buf);
+  const header = 'Surfboard CAD, units mm, Z up';
+  for (let i = 0; i < header.length; i++) view.setUint8(i, header.charCodeAt(i));
+  view.setUint32(80, tris.length, true);
+  let o = 84;
+  for (const tr of tris) {
+    for (const v of tr) for (const k of v) { view.setFloat32(o, k, true); o += 4; }
+    o += 2;
+  }
+  return buf;
+}
 
-  // Triangle count
-  view.setUint32(80, triangleCount, true);
+/** Closed plan outline in inches, including the real tail cut-out. */
+export function planOutline(params) {
+  const b = getBoard(params), right = [];
+  const N = 400;
+  for (let i = 0; i <= N; i++) {
+    const x = (b.L * (1 - Math.cos((Math.PI * i) / N))) / 2;
+    right.push([x, b.halfWidth(x)]);
+  }
+  if (b.tipHalf > 0) for (let i = 39; i >= 0; i--) { const z = (b.tipHalf * i) / 40; right.push([b.edgeX(z), z]); }
+  return [...right, ...right.slice(1, -1).reverse().map(([x, z]) => [x, -z])];
+}
 
-  let offset = 84;
-  const getVec3 = (attr, i) => ({
-    x: attr.getX(i),
-    y: attr.getY(i),
-    z: attr.getZ(i),
+/** DXF R12 in inches: outline, side profile and three cross sections. */
+export function buildDXF(params) {
+  const b = getBoard(params), out = [];
+  const g = (...a) => { for (let i = 0; i < a.length; i += 2) out.push(a[i], a[i + 1]); };
+  const poly = (layer, pts, closed) => {
+    g(0, 'POLYLINE', 8, layer, 66, 1, 10, '0.0', 20, '0.0', 30, '0.0', 70, closed ? 1 : 0);
+    for (const [x, y] of pts) g(0, 'VERTEX', 8, layer, 10, x.toFixed(4), 20, y.toFixed(4), 30, '0.0');
+    g(0, 'SEQEND', 8, layer);
+  };
+  const text = (x, y, s) => g(0, 'TEXT', 8, 'NOTES', 10, x.toFixed(2), 20, y.toFixed(2), 30, '0.0', 40, '0.8', 1, s);
+  const xs = Array.from({ length: 201 }, (_, i) => (b.L * i) / 200);
+
+  g(0, 'SECTION', 2, 'HEADER', 9, '$ACADVER', 1, 'AC1009', 0, 'ENDSEC');
+  const layers = ['OUTLINE', 'STRINGER', 'PROFILE', 'SECTIONS', 'NOTES'];
+  g(0, 'SECTION', 2, 'TABLES', 0, 'TABLE', 2, 'LAYER', 70, layers.length);
+  layers.forEach((l, i) => g(0, 'LAYER', 2, l, 70, 0, 62, i + 1, 6, 'CONTINUOUS'));
+  g(0, 'ENDTAB', 0, 'ENDSEC', 0, 'SECTION', 2, 'ENTITIES');
+
+  poly('OUTLINE', planOutline(params), true);
+  poly('STRINGER', [[0, 0], [b.edgeX(0), 0]], false);
+
+  const below = -(params.widthIn / 2 + 12);
+  const end = xs.filter(x => x <= b.edgeX(0));
+  poly('PROFILE', [
+    ...end.map(x => [x, below + b.rocker(x)]),
+    ...[...end].reverse().map(x => [x, below + b.rocker(x) + b.thickness(x)]),
+  ], true);
+
+  const secY = below - 12;
+  [[12, 'NOSE 12'], [b.L / 2, 'CENTER'], [b.L - 12, 'TAIL 12']].forEach(([x, name], i) => {
+    const s = b.slice(x), cx = params.widthIn / 2 + i * (params.widthIn + 3);
+    const vs = Array.from({ length: 81 }, (_, k) => Math.sin(((k - 40) / 40) * (Math.PI / 2)));
+    const base = secY - s.rk;
+    poly('SECTIONS', [
+      ...vs.map(v => [cx + v * s.hw, base + b.bottomAt(s, Math.abs(v))]),
+      ...vs.slice(1, -1).reverse().map(v => [cx + v * s.hw, base + b.deckAt(s, Math.abs(v))]),
+    ], true);
+    text(cx - 3, secY - 2.5, name);
   });
-
-  for (let t = 0; t < triangleCount; t++) {
-    const i0 = index ? index.getX(t * 3) : t * 3;
-    const i1 = index ? index.getX(t * 3 + 1) : t * 3 + 1;
-    const i2 = index ? index.getX(t * 3 + 2) : t * 3 + 2;
-
-    const n = getVec3(normalAttr, i0);
-    const v0 = getVec3(positionAttr, i0);
-    const v1 = getVec3(positionAttr, i1);
-    const v2 = getVec3(positionAttr, i2);
-
-    // Normal
-    view.setFloat32(offset, n.x, true); offset += 4;
-    view.setFloat32(offset, n.y, true); offset += 4;
-    view.setFloat32(offset, n.z, true); offset += 4;
-
-    // V0
-    view.setFloat32(offset, v0.x, true); offset += 4;
-    view.setFloat32(offset, v0.y, true); offset += 4;
-    view.setFloat32(offset, v0.z, true); offset += 4;
-    // V1
-    view.setFloat32(offset, v1.x, true); offset += 4;
-    view.setFloat32(offset, v1.y, true); offset += 4;
-    view.setFloat32(offset, v1.z, true); offset += 4;
-    // V2
-    view.setFloat32(offset, v2.x, true); offset += 4;
-    view.setFloat32(offset, v2.y, true); offset += 4;
-    view.setFloat32(offset, v2.z, true); offset += 4;
-
-    // Attribute byte count
-    view.setUint16(offset, 0, true); offset += 2;
-  }
-
-  const blob = new Blob([buffer], { type: 'application/octet-stream' });
-  downloadBlob(blob, 'surfboard.stl');
+  text(0, params.widthIn / 2 + 3, `UNITS: INCHES   ${params.lengthFt}'${params.lengthIn_extra || 0} x ${params.widthIn} x ${params.thicknessIn}   ${b.volumeL.toFixed(1)} L`);
+  g(0, 'ENDSEC', 0, 'EOF');
+  return `${out.join('\n')}\n`;
 }
 
-/**
- * Export DXF with board outline and rocker profile
- */
-function exportDXF(params) {
-  const outline = generateOutline(params);
-  const rocker = generateRocker(params);
-  const lengthIn = params.lengthIn;
-
-  let dxf = `0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1009\n0\nENDSEC\n`;
-  dxf += `0\nSECTION\n2\nENTITIES\n`;
-
-  // Outline polyline (right side, in inches)
-  dxf += `0\nPOLYLINE\n8\nOUTLINE\n66\n1\n70\n0\n`;
-  for (const pt of outline) {
-    dxf += `0\nVERTEX\n8\nOUTLINE\n10\n${pt.x.toFixed(4)}\n20\n${pt.halfWidth.toFixed(4)}\n30\n0.0\n`;
-  }
-  // Mirror (left side)
-  const reversed = [...outline].reverse();
-  for (const pt of reversed) {
-    dxf += `0\nVERTEX\n8\nOUTLINE\n10\n${pt.x.toFixed(4)}\n20\n${(-pt.halfWidth).toFixed(4)}\n30\n0.0\n`;
-  }
-  dxf += `0\nSEQEND\n`;
-
-  // Rocker profile polyline (in separate layer, Z as Y for 2D)
-  dxf += `0\nPOLYLINE\n8\nROCKER\n66\n1\n70\n0\n`;
-  for (const pt of rocker) {
-    dxf += `0\nVERTEX\n8\nROCKER\n10\n${pt.x.toFixed(4)}\n20\n${pt.z.toFixed(4)}\n30\n0.0\n`;
-  }
-  dxf += `0\nSEQEND\n`;
-
-  // Dimension annotations
-  dxf += `0\nTEXT\n8\nDIMENSIONS\n10\n${(lengthIn / 2).toFixed(2)}\n20\n-5\n30\n0\n40\n2\n1\nLength: ${params.lengthFt}'${params.lengthIn_extra || 0}" x ${params.widthIn}" x ${params.thicknessIn}"\n`;
-
-  dxf += `0\nENDSEC\n0\nEOF\n`;
-
-  downloadText(dxf, 'surfboard_template.dxf', 'application/dxf');
+export function buildJSON(params) {
+  return JSON.stringify({ design: 'Surfboard CAD', version: '2.0', units: 'inches', params }, null, 2);
 }
 
-/**
- * Export G-code for 3-axis CNC router
- * Generates cross-section cutting paths
- */
-function exportGCode(params) {
-  const outline = generateOutline(params);
-  const rocker = generateRocker(params);
-  const thickness = generateThickness(params);
-  const lengthIn = params.lengthIn;
-
-  // CNC parameters
-  const feedRate = 150;    // inches/min
-  const plungeRate = 50;
-  const stepover = 0.5;    // inches between passes
-  const safeZ = 2.0;       // safe retract height
-  const sliceInterval = 2; // cross-section slices every 2"
-
-  let gcode = '';
-  gcode += `; Surfboard CNC Router Program\n`;
-  gcode += `; Generated: ${new Date().toISOString()}\n`;
-  gcode += `; Board: ${params.lengthFt}'${params.lengthIn_extra || 0}" x ${params.widthIn}" x ${params.thicknessIn}"\n`;
-  gcode += `; Volume: ~${(params.volume || 30).toFixed(1)}L\n`;
-  gcode += `;\n`;
-  gcode += `; === DECK PROFILE ===\n`;
-  gcode += `G21 ; Metric mode\n`;
-  gcode += `G90 ; Absolute positioning\n`;
-  gcode += `G94 ; Feed per minute\n`;
-  gcode += `M3 S18000 ; Spindle on\n`;
-  gcode += `G0 Z${(safeZ * 25.4).toFixed(2)} ; Safe height\n\n`;
-
-  // Generate cross-section cuts along length
-  gcode += `; Cross-section passes (every ${sliceInterval}")\n`;
-  for (let x = 0; x <= lengthIn; x += sliceInterval) {
-    // Find interpolated values at this x
-    const idx = Math.min(Math.floor(x / lengthIn * (outline.length - 1)), outline.length - 1);
-    const hw = outline[idx]?.halfWidth || 0;
-    const rz = rocker[idx]?.z || 0;
-    const th = thickness[idx]?.thickness || params.thicknessIn;
-
-    const xMM = x * 25.4;
-    const yMM = hw * 25.4;
-    const zMM = (th / 2) * 25.4;
-    const rockerMM = rz * 25.4;
-
-    gcode += `; Slice at x=${x.toFixed(1)}"\n`;
-    gcode += `G0 Z${(safeZ * 25.4).toFixed(2)}\n`;
-    gcode += `G0 X${xMM.toFixed(2)} Y${(-yMM).toFixed(2)}\n`;
-    gcode += `G1 Z${(zMM - rockerMM).toFixed(2)} F${plungeRate}\n`;
-    gcode += `G1 Y${yMM.toFixed(2)} F${feedRate}\n`;
-  }
-
-  // Outline pass
-  gcode += `\n; === OUTLINE PASS ===\n`;
-  gcode += `G0 Z${(safeZ * 25.4).toFixed(2)}\n`;
-  gcode += `G0 X0 Y0\n`;
-  gcode += `G1 Z0 F${plungeRate}\n`;
-
-  // Right side outline
-  for (const pt of outline) {
-    const xMM = pt.x * 25.4;
-    const yMM = pt.halfWidth * 25.4;
-    gcode += `G1 X${xMM.toFixed(2)} Y${yMM.toFixed(2)} F${feedRate}\n`;
-  }
-  // Left side outline (reversed)
-  for (const pt of [...outline].reverse()) {
-    const xMM = pt.x * 25.4;
-    const yMM = -pt.halfWidth * 25.4;
-    gcode += `G1 X${xMM.toFixed(2)} Y${yMM.toFixed(2)} F${feedRate}\n`;
-  }
-
-  gcode += `G0 Z${(safeZ * 25.4).toFixed(2)} ; Retract\n`;
-  gcode += `G0 X0 Y0 ; Home\n`;
-  gcode += `M5 ; Spindle off\n`;
-  gcode += `M30 ; Program end\n`;
-
-  downloadText(gcode, 'surfboard.nc', 'text/plain');
+function download(data, filename, type) {
+  const url = URL.createObjectURL(new Blob([data], { type }));
+  const a = document.createElement('a');
+  a.href = url; a.download = filename; a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-/**
- * Export JSON parameters
- */
-function exportJSON(params) {
-  const data = {
-    version: '1.0',
-    generated: new Date().toISOString(),
-    design: 'Surfboard CAD',
-    params: {
-      ...params,
-      lengthFormatted: `${params.lengthFt}'${params.lengthIn_extra || 0}"`,
-    },
-  };
-  downloadText(JSON.stringify(data, null, 2), 'surfboard_design.json', 'application/json');
-}
+/** Build and download. Returns details to show the user. */
+export function exportBoard(params, format, options) {
+  const base = fileBase(params);
+  if (format === 'json') { download(buildJSON(params), `${base}.json`, 'application/json'); return {}; }
 
-/**
- * Main export dispatch
- */
-export async function exportBoard(params, format) {
-  const fullParams = {
-    ...params,
-    lengthIn: params.lengthFt * 12 + (params.lengthIn_extra || 0),
-  };
+  const errors = checkDesign(params).filter(i => i.level === 'error');
+  if (errors.length) throw new Error(`Fix this first: ${errors[0].title}`);
 
-  switch (format) {
-    case 'stl': return exportSTL(fullParams);
-    case 'dxf': return exportDXF(fullParams);
-    case 'gcode': return exportGCode(fullParams);
-    case 'json': return exportJSON(fullParams);
-    default: throw new Error(`Unknown format: ${format}`);
-  }
+  if (format === 'stl') download(buildSTL(params), `${base}_mm.stl`, 'model/stl');
+  else if (format === 'dxf') download(buildDXF(params), `${base}_inches.dxf`, 'application/dxf');
+  else if (format === 'gcode-deck' || format === 'gcode-bottom') {
+    const side = format.slice(6), { text, info } = buildGCode(params, side, options);
+    download(text, `${base}_${side}_SIMULATE_FIRST.nc`, 'text/plain');
+    return info;
+  } else throw new Error(`Unknown format: ${format}`);
+  return {};
 }

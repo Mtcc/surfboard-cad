@@ -2,8 +2,8 @@
  * Viewport3D — Three.js WebGL surfboard visualization
  *
  * Camera modes:
- *   Perspective (3D/Side/Tail/Nose): PerspectiveCamera + free OrbitControls
- *   Orthographic (Top/Bottom):       OrthographicCamera fitted to board size,
+ *   Perspective (3D/Rails/Tail/Nose): PerspectiveCamera + free OrbitControls
+ *   Orthographic (Top/Bottom/Side):  OrthographicCamera fitted to board size,
  *                                    pan+zoom only — true 1:1 plan proportions.
  *
  * Board coordinate system (Y-up, lying flat, centered at origin):
@@ -21,19 +21,16 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { SMAAPass } from 'three/addons/postprocessing/SMAAPass.js';
-import { Brush, Evaluator, SUBTRACTION } from 'three-bvh-csg';
 import { generateSurfboardGeometry, inchesToMeters } from '../geometry/surfboardGeometry';
 import ConcaveZoneBar from './ConcaveZoneBar';
-import { DEFAULT_ZONES } from '../data/concavePresets';
+import { contourDepth, resolveZones } from '../geometry/bottomContour';
+import { getBoard } from '../geometry/boardModel';
 import { MasterScale } from './MasterScale';
 import { sampleBoard, stationList, fmtIn } from '../measure';
 import { T } from '../theme';
 
 // Guidelines only render in these locked, near-orthographic views
 const GUIDELINE_VIEWS = new Set(['top', 'bottom', 'side']);
-
-// Tail types that need CSG notch cutting
-const NOTCHED_TAILS = ['swallow', 'fish', 'wingedSwallow'];
 
 // ── Board finish defaults (glassed clearcoat + wood stringer) ──────────────
 const STRINGER_DEFAULTS = { widthIn: 0.25, color: 0x5c4327 };
@@ -86,12 +83,11 @@ function makeBoardMaterial(params) {
 }
 
 // Views that use the orthographic camera (true plan views)
-const ORTHO_VIEWS = new Set(['top', 'bottom']);
+const ORTHO_VIEWS = new Set(['top', 'bottom', 'side']);
 
 // Perspective camera presets - each optimized for viewing specific features
 const VIEW_PRESETS = {
-  perspective: { pos: [1.2, 0.9, 0.9],    tgt: [0, 0.04, 0] },  // general 3D
-  side:        { pos: [0, 0.08, 1.8],     tgt: [0, 0.05, 0] },  // rocker profile
+  perspective: { pos: [1.5, 1.15, 1.35],  tgt: [0, 0.04, 0] },  // general 3D
   tail:        { pos: [1.4, 0.12, 0.35],  tgt: [0, 0.05, 0] },  // tail shape
   nose:        { pos: [-1.4, 0.12, 0.35], tgt: [0, 0.05, 0] },  // nose shape
   rails:       { pos: [0.3, 0.35, 1.0],   tgt: [0, 0.02, 0] },  // rail profile (angled down)
@@ -120,13 +116,11 @@ const VIEW_LABELS = {
  * @param {object} params  - current board params
  * @param {number} W,H     - viewport pixel dimensions
  */
-function sizeOrthoCam(cam, params, W, H) {
-  // Always fit board length (nose-to-tail) vertically with 30% padding.
-  // Horizontal extent follows the viewport aspect ratio — the board is always
-  // centred and fully visible regardless of how wide or narrow the panel is.
-  const L  = params.lengthIn || (params.lengthFt * 12 + (params.lengthIn_extra || 0));
-  const Lm = inchesToMeters(L);
-  const halfH = (Lm * 1.3) / 2;
+function sizeOrthoCam(cam, params, W, H, view) {
+  // Plan views run the length up the screen, the side view runs it across.
+  const Lm = inchesToMeters(params.lengthFt * 12 + (params.lengthIn_extra || 0));
+  const span = (Lm * 1.3) / 2;
+  const halfH = view === 'side' ? span * (H / W) : span;
   const halfW = halfH * (W / H);
 
   cam.left   = -halfW;
@@ -248,7 +242,7 @@ export default function Viewport3D({ params, activeView, onViewChange, onParamsC
     // up = (-1,0,0) → nose (−X axis) appears at top of screen
     const orthoCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.01, 50);
     orthoCam.up.set(-1, 0, 0);
-    sizeOrthoCam(orthoCam, paramsRef.current, W, H);
+    sizeOrthoCam(orthoCam, paramsRef.current, W, H, activeViewRef.current);
     orthoCamRef.current = orthoCam;
 
     // ── Orbit controls (shared, camera swapped on view change) ──
@@ -301,7 +295,7 @@ export default function Viewport3D({ params, activeView, onViewChange, onParamsC
 
     // Ground plane — shadow receiver, NO grid
     const ground = new THREE.Mesh(
-      new THREE.PlaneGeometry(8, 8),
+      new THREE.CircleGeometry(40, 64), // runs past the fog, so no edge is ever visible
       new THREE.MeshStandardMaterial({ color: 0x0a1018, roughness: 0.9, metalness: 0 })
     );
     ground.rotation.x = -Math.PI / 2;
@@ -357,7 +351,9 @@ export default function Viewport3D({ params, activeView, onViewChange, onParamsC
     // curvature) → OutputPass (ACES tone map + sRGB) → SMAA (edge AA). No bloom:
     // the board is a diffuse product surface, not a light source. Tone mapping
     // is applied by OutputPass, since intermediate passes render to linear targets.
-    const composer = new EffectComposer(renderer);
+    const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(W, H, {
+      type: THREE.HalfFloatType, samples: 4, // smooth silhouette edges
+    }));
     composer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     composer.setSize(W, H);
 
@@ -400,7 +396,7 @@ export default function Viewport3D({ params, activeView, onViewChange, onParamsC
       perspCamRef.current.aspect = W / H;
       perspCamRef.current.updateProjectionMatrix();
       if (ORTHO_VIEWS.has(activeViewRef.current)) {
-        sizeOrthoCam(orthoCamRef.current, paramsRef.current, W, H);
+        sizeOrthoCam(orthoCamRef.current, paramsRef.current, W, H, activeViewRef.current);
       }
       renderer.setSize(W, H);
       composerRef.current?.setSize(W, H); // propagates to all passes
@@ -436,6 +432,7 @@ export default function Viewport3D({ params, activeView, onViewChange, onParamsC
         distNose: xIn,
         distTail: L - xIn,
         rocker: sampler.rockerAt(xIn),
+        thick: sampler.thickAt(xIn),
         side: activeViewRef.current === 'side',
       });
     };
@@ -466,7 +463,7 @@ export default function Viewport3D({ params, activeView, onViewChange, onParamsC
     if (ORTHO_VIEWS.has(activeViewRef.current) && orthoCamRef.current && rendererRef.current) {
       const size = new THREE.Vector2();
       rendererRef.current.getSize(size);
-      sizeOrthoCam(orthoCamRef.current, params, size.x, size.y);
+      sizeOrthoCam(orthoCamRef.current, params, size.x, size.y, activeViewRef.current);
     }
 
     const scene = sceneRef.current;
@@ -500,82 +497,7 @@ export default function Viewport3D({ params, activeView, onViewChange, onParamsC
     }
 
     try {
-      let geometry = generateSurfboardGeometry(params);
-
-      // ── CSG: Cut V-notch for swallow/fish tails ──────────────────────────
-      const tailShape = params.tailShape || 'squash';
-      if (NOTCHED_TAILS.includes(tailShape)) {
-        const L = params.lengthIn;
-        const Lm = inchesToMeters(L);
-        const halfL = Lm / 2;
-        const swallowDepth = inchesToMeters(params.swallowDepthIn || 3.5);
-        const tailWidth = inchesToMeters(params.tailWidthIn || 15);
-        const thickness = inchesToMeters(params.thicknessIn || 2.5);
-
-        // V-notch dimensions
-        // Notch opens to ~30% of tail width on each side (60% total spread at tail end)
-        const notchHalfWidth = tailWidth * 0.30;
-        const wedgeLength = swallowDepth + 0.015; // extend slightly past tail
-        const wedgeHeight = thickness + 0.04; // extend through full thickness
-
-        // Create CURVED V-notch shape
-        // Real swallow tails have concave inner walls (like cutting with a round gouge)
-        // Shapers use the nose outline curve flipped to draw the swallow shape
-        const wedgeShape = new THREE.Shape();
-
-        // Draw the notch outline with curved walls
-        // Start at the apex (tip of the V, at x=0)
-        wedgeShape.moveTo(0, 0);
-
-        // Right wall: curved path from apex to right wing opening
-        // Use quadratic curve - control point creates the concave (inward) curve
-        // Control point is pulled INWARD (toward centerline) to create concave wall
-        wedgeShape.quadraticCurveTo(
-          wedgeLength * 0.6, notchHalfWidth * 0.3,  // control point (inward bow)
-          wedgeLength, notchHalfWidth               // end at right wing opening
-        );
-
-        // Across the tail end (outside the board - will be cut off)
-        wedgeShape.lineTo(wedgeLength, -notchHalfWidth);
-
-        // Left wall: curved path back to apex (mirror of right wall)
-        wedgeShape.quadraticCurveTo(
-          wedgeLength * 0.6, -notchHalfWidth * 0.3, // control point (inward bow)
-          0, 0                                       // back to apex
-        );
-
-        wedgeShape.closePath();
-
-        const extrudeSettings = {
-          depth: wedgeHeight,
-          bevelEnabled: false,
-        };
-        const wedgeGeom = new THREE.ExtrudeGeometry(wedgeShape, extrudeSettings);
-
-        // ExtrudeGeometry extrudes along +Z by default.
-        // Rotate so shape is in XZ plane (top view), extruded through Y (height)
-        wedgeGeom.rotateX(-Math.PI / 2);
-
-        // Position: apex at (halfL - swallowDepth), centered on Z, below board on Y
-        wedgeGeom.translate(
-          halfL - swallowDepth,  // X: notch apex position
-          -0.02,                 // Y: start below board bottom
-          0                      // Z: centered on stringer
-        );
-
-        // Create brushes for CSG
-        const boardBrush = new Brush(geometry);
-        boardBrush.updateMatrixWorld();
-
-        const wedgeBrush = new Brush(wedgeGeom);
-        wedgeBrush.updateMatrixWorld();
-
-        // Perform subtraction
-        const evaluator = new Evaluator();
-        const resultBrush = evaluator.evaluate(boardBrush, wedgeBrush, SUBTRACTION);
-        geometry = resultBrush.geometry;
-        geometry.computeVertexNormals();
-      }
+      const geometry = generateSurfboardGeometry(params);
 
       // Add vertex colors for concave visualization
       const positions = geometry.attributes.position;
@@ -583,109 +505,8 @@ export default function Viewport3D({ params, activeView, onViewChange, onParamsC
       const L = params.lengthIn;
       const Lm = inchesToMeters(L);
       const halfL = Lm / 2;
-      const halfW = inchesToMeters(params.widePointWidthIn) / 2;
-
-      // Default zones if none defined
-      const defaultZones = [
-        { id: 1, type: 'flat', start: 0, end: 12, depth: 0, width: 0.7 },
-        { id: 2, type: 'singleConcave', start: 12, end: 55, depth: 0.15, width: 0.75 },
-        { id: 3, type: 'doubleConcave', start: 55, end: 82, depth: 0.12, width: 0.8 },
-        { id: 4, type: 'vee', start: 82, end: 100, depth: 0.06, width: 0.5 },
-      ];
-      const zones = params.concaveZones || defaultZones;
-
-      // Calculate depth for a single zone
-      const getZoneDepth = (zone, pct, absZ, normalized) => {
-        switch (zone.type) {
-          case 'flat':
-            return 0;
-          case 'singleConcave':
-            return zone.depth * (1 - normalized * normalized);
-          case 'doubleConcave': {
-            const spineWidth = 0.15;
-            if (absZ < spineWidth) {
-              return -zone.depth * 0.3 * (1 - absZ / spineWidth);
-            }
-            const channelPos = (absZ - spineWidth) / (zone.width - spineWidth);
-            return zone.depth * Math.sin(channelPos * Math.PI);
-          }
-          case 'vee':
-            return -zone.depth * (1 - normalized);
-          case 'spiral': {
-            const zoneProgress = (pct - zone.start) / (zone.end - zone.start);
-            if (zoneProgress < 0.4) {
-              return zone.depth * (1 - normalized * normalized);
-            } else if (zoneProgress < 0.7) {
-              const spineWidth = 0.12;
-              if (absZ < spineWidth) return -zone.depth * 0.2;
-              const channelPos = (absZ - spineWidth) / (zone.width - spineWidth);
-              return zone.depth * 0.8 * Math.sin(channelPos * Math.PI);
-            } else {
-              return -zone.depth * 0.5 * (1 - normalized);
-            }
-          }
-          case 'channels': {
-            const channelCount = 3;
-            const channelWidth = zone.width / channelCount;
-            const channelIdx = Math.floor(absZ / channelWidth);
-            if (channelIdx >= channelCount) return 0;
-            const inChannel = (absZ % channelWidth) / channelWidth;
-            return zone.depth * Math.sin(inChannel * Math.PI);
-          }
-          case 'hull':
-            return -zone.depth * (1 - normalized * normalized);
-          case 'triPlane': {
-            // Three flat panels meeting at angles
-            const panelBreak = 0.35;
-            if (absZ < panelBreak) {
-              // Center panel - slight concave
-              return zone.depth * 0.3;
-            }
-            // Side panels - angled up toward rails
-            const sideProgress = (absZ - panelBreak) / (zone.width - panelBreak);
-            return zone.depth * 0.3 - zone.depth * sideProgress * 0.8;
-          }
-          default:
-            return 0;
-        }
-      };
-
-      // Zone-based concave depth calculation with blending
-      const getConcaveDepth = (xFrac, zFrac) => {
-        const pct = xFrac * 100;
-        const absZ = Math.abs(zFrac);
-
-        // Find the zone at this position
-        let zoneIdx = zones.findIndex(z => pct >= z.start && pct < z.end);
-        if (zoneIdx === -1) zoneIdx = zones.length - 1;
-        const zone = zones[zoneIdx];
-
-        // Check if outside concave width (use max of adjacent zones for blending)
-        const maxWidth = Math.max(zone.width, zones[zoneIdx - 1]?.width || 0, zones[zoneIdx + 1]?.width || 0);
-        if (absZ > maxWidth) return 0;
-
-        const normalized = zone.width > 0 ? Math.min(1, absZ / zone.width) : 0;
-
-        // Get base depth for this zone
-        let depth = getZoneDepth(zone, pct, absZ, normalized);
-
-        // Blend with previous zone
-        if (zoneIdx > 0) {
-          const prevZone = zones[zoneIdx - 1];
-          const blendWidth = (zone.blend || 5) / 100 * (zone.end - zone.start);
-          const distFromStart = pct - zone.start;
-
-          if (distFromStart < blendWidth && blendWidth > 0) {
-            const blendT = distFromStart / blendWidth;
-            const smoothT = blendT * blendT * (3 - 2 * blendT); // smoothstep
-            const prevNorm = prevZone.width > 0 ? Math.min(1, absZ / prevZone.width) : 0;
-            const prevDepth = getZoneDepth(prevZone, pct, absZ, prevNorm);
-            depth = prevDepth + (depth - prevDepth) * smoothT;
-          }
-        }
-
-        return depth;
-      };
+      const board = getBoard(params);
+      const zones = resolveZones(params);
 
       // Vibrant color gradient for depth visualization
       // Deep blue/purple (deep concave) → Cyan → Green → Yellow → Orange → Red (vee/convex)
@@ -741,17 +562,14 @@ export default function Viewport3D({ params, activeView, onViewChange, onParamsC
 
       // Color each vertex based on concave depth
       for (let i = 0; i < positions.count; i++) {
-        const x = positions.getX(i);
-        const y = positions.getY(i);
-        const z = positions.getZ(i);
+        const xIn = (positions.getX(i) + halfL) / 0.0254;
+        const yIn = positions.getY(i) / 0.0254, zIn = Math.abs(positions.getZ(i)) / 0.0254;
+        const slice = board.slice(xIn);
+        const v = slice.hw > 1e-6 ? Math.min(1, zIn / slice.hw) : 0;
 
-        const xFrac = (x + halfL) / Lm; // 0 = nose, 1 = tail
-        const zFrac = halfW > 0 ? z / halfW : 0; // -1 to 1
-
-        // Bottom vertices get depth-based colors, deck gets neutral
-        const isBottom = y < 0.02;
-        const depth = isBottom ? getConcaveDepth(xFrac, zFrac) : 0;
-        const [r, g, b] = isBottom ? depthToColor(depth) : [0.92, 0.92, 0.90];
+        // Bottom shows contour depth, deck stays neutral
+        const isBottom = yIn <= slice.apexY + 1e-4;
+        const [r, g, b] = isBottom ? depthToColor(contourDepth(zones, (xIn / L) * 100, v)) : [0.92, 0.92, 0.90];
 
         colors[i * 3] = r;
         colors[i * 3 + 1] = g;
@@ -794,7 +612,7 @@ export default function Viewport3D({ params, activeView, onViewChange, onParamsC
       // Update guide lines to match board dimensions
       if (guidesRef.current) {
         const Lm = inchesToMeters(params.lengthIn);
-        const Wm = inchesToMeters(params.widePointWidthIn || 21);
+        const Wm = inchesToMeters(params.widthIn);
         const halfL = Lm / 2;
         const halfW = Wm / 2 + 0.05; // slight padding
 
@@ -843,7 +661,7 @@ export default function Viewport3D({ params, activeView, onViewChange, onParamsC
 
     // Show guides only in top/bottom views
     if (guidesRef.current) {
-      guidesRef.current.visible = ORTHO_VIEWS.has(activeView);
+      guidesRef.current.visible = activeView === 'top' || activeView === 'bottom';
     }
 
     // Swap material for concave view (show vertex colors)
@@ -865,12 +683,17 @@ export default function Viewport3D({ params, activeView, onViewChange, onParamsC
       // Fit to current board dimensions
       const size = new THREE.Vector2();
       renderer.getSize(size);
-      sizeOrthoCam(orthoCam, paramsRef.current, size.x, size.y);
+      sizeOrthoCam(orthoCam, paramsRef.current, size.x, size.y, activeView);
 
       // Position straight above (top) or below (bottom)
       const isBottomView = activeView === 'bottom';
-      orthoCam.position.set(0, isBottomView ? -3 : 3, 0);
-      orthoCam.up.set(-1, 0, 0); // nose (−X) at top of screen
+      if (activeView === 'side') {
+        orthoCam.position.set(0, 0, 3); // true profile: no perspective, so rocker reads to scale
+        orthoCam.up.set(0, 1, 0);
+      } else {
+        orthoCam.position.set(0, isBottomView ? -3 : 3, 0);
+        orthoCam.up.set(-1, 0, 0); // nose (−X) at top of screen
+      }
       orthoCam.lookAt(0, 0, 0);
       orthoCam.updateProjectionMatrix();
 
@@ -956,12 +779,14 @@ export default function Viewport3D({ params, activeView, onViewChange, onParamsC
     let maxHalf = 0, maxDeck = 0;
     for (const st of stationList(L)) {
       maxHalf = Math.max(maxHalf, s.halfWidthAt(st));
-      maxDeck = Math.max(maxDeck, s.rockerRawAt(st) + s.thickAt(st));
+      maxDeck = Math.max(maxDeck, s.rockerAt(st) + s.thickAt(st));
     }
     const spanZ = inchesToMeters(maxHalf) + 0.03;
     const yTop = inchesToMeters(maxDeck) + 0.03;
 
-    for (const st of stationList(L)) {
+    // The side view is wide and short, so the 1" and 3" labels would overlap
+    const stations = stationList(L).filter(st => !isSide || (st > 5 && st < L - 5));
+    for (const st of stations) {
       const x = wx(st);
       let a, b, labelPos, text;
       if (isSide) {
@@ -1012,6 +837,7 @@ export default function Viewport3D({ params, activeView, onViewChange, onParamsC
           whiteSpace: 'nowrap', backdropFilter: 'blur(6px)',
         }}>
           <div>Width <span style={{ color: T.accentText }}>{fmtIn(hover.width)}</span></div>
+          <div>Thickness <span style={{ color: T.accentText }}>{fmtIn(hover.thick)}</span></div>
           {hover.side && <div>Rocker <span style={{ color: T.accentText }}>{fmtIn(hover.rocker)}</span></div>}
           <div style={{ color: T.textDim, fontSize: 10, marginTop: 2 }}>
             nose {fmtIn(hover.distNose)} · tail {fmtIn(hover.distTail)}
@@ -1110,7 +936,7 @@ export default function Viewport3D({ params, activeView, onViewChange, onParamsC
 
       {/* Concave zone bar - shown in concave view */}
       <ConcaveZoneBar
-        zones={params.concaveZones || DEFAULT_ZONES.performance}
+        zones={resolveZones(params)}
         onChange={(newZones) => {
           if (onParamsChange) {
             onParamsChange({ ...params, concaveZones: newZones });

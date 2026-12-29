@@ -55,7 +55,7 @@ export const BOARD_CONSTRAINTS = {
     noseRockerIn:     { min: 2.0,  ideal: [3.0, 4.0], max: 5.0  },
     tailRockerIn:     { min: 0.5,  ideal: [1.0, 1.75],max: 2.5  },
     thicknessIn:      { min: 2.0,  ideal: [2.25,2.75],max: 3.0  },
-    swallowDepthIn:   { min: 1.5,  ideal: [2.0, 3.5], max: 4.5  },
+    swallowDepthIn:   { min: 1.5,  ideal: [2.5, 5.0], max: 5.5  },
     volumeL:          { min: 24,   ideal: [28,  42],  max: 52   },
   },
 
@@ -217,43 +217,4 @@ export function validateParam(boardType, paramKey, value, params) {
     };
   }
   return { status: 'ok', message: '' };
-}
-
-/**
- * Given a change to one parameter, return suggested values for related parameters.
- * Returns array of { key, value, reason }
- */
-export function autoSuggest(boardType, changedKey, newValue, currentParams) {
-  const C = BOARD_CONSTRAINTS[boardType];
-  if (!C) return [];
-
-  const L = currentParams.lengthFt * 12 + (currentParams.lengthIn_extra || 0);
-  const suggestions = [];
-
-  if (changedKey === 'widePointWidthIn' || changedKey === 'widthIn') {
-    const w = newValue;
-    const noseRatio = (C.noseWidthRatio.ideal[0] + C.noseWidthRatio.ideal[1]) / 2;
-    const tailRatio = (C.tailWidthRatio.ideal[0] + C.tailWidthRatio.ideal[1]) / 2;
-    suggestions.push({
-      key: 'noseWidthIn',
-      value: parseFloat((w * noseRatio).toFixed(2)),
-      reason: `Matched to ${(noseRatio * 100).toFixed(0)}% of max width`,
-    });
-    suggestions.push({
-      key: 'tailWidthIn',
-      value: parseFloat((w * tailRatio).toFixed(2)),
-      reason: `Matched to ${(tailRatio * 100).toFixed(0)}% of max width`,
-    });
-  }
-
-  if ((changedKey === 'lengthFt' || changedKey === 'lengthIn_extra') && C.widePointPct) {
-    const wpPct = (C.widePointPct.ideal[0] + C.widePointPct.ideal[1]) / 2;
-    suggestions.push({
-      key: 'widePointIn',
-      value: Math.round(L * wpPct),
-      reason: `Wide point at ${(wpPct * 100).toFixed(0)}% of length`,
-    });
-  }
-
-  return suggestions;
 }

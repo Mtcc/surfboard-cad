@@ -20,7 +20,7 @@ const SYSTEM_PROMPT = `You are an expert surfboard shaper and designer with 30+ 
 - noseRockerIn (float 0.5-8), tailRockerIn (float 0.5-5)
 - entryRocker ("flat"|"moderate"|"aggressive")
 - exitRocker ("flat"|"moderate"|"aggressive")
-- noseThicknessIn (float 0.5-2.5), centerThicknessIn (float 1.5-4.5), tailThicknessIn (float 0.5-3)
+- noseThicknessIn, tailThicknessIn (float 0.9 to just under thicknessIn, measured 12" from each end)
 - deckDome ("flat"|"low"|"medium"|"high")
 - bottomContour ("flat"|"singleConcave"|"doubleConcave"|"vee"|"channels")
 - railType ("soft"|"50/50"|"down"|"pinched"|"tucked")
@@ -236,7 +236,8 @@ export default function ChatPanel({ params, onParamChange, apiKey }) {
     setInput('');
     setLoading(true);
 
-    const history = messages.map(m => ({ role: m.role, content: m.content }));
+    // The API expects the conversation to open with the user, so skip our greeting
+    const history = messages.slice(1).map(m => ({ role: m.role, content: m.content }));
     history.push(userMsg);
 
     try {
@@ -246,7 +247,7 @@ export default function ChatPanel({ params, onParamChange, apiKey }) {
           'Content-Type': 'application/json',
           'x-api-key': key,
           'anthropic-version': '2023-06-01',
-          'anthropic-dangerous-direct-browser-calls': 'true',
+          'anthropic-dangerous-direct-browser-access': 'true',
         },
         body: JSON.stringify({
           model: 'claude-sonnet-4-6',
@@ -292,9 +293,8 @@ export default function ChatPanel({ params, onParamChange, apiKey }) {
   }
 
   function applyChanges(changes) {
-    const newParams = { ...params, ...changes };
-    newParams.lengthIn = newParams.lengthFt * 12 + (newParams.lengthIn_extra || 0);
-    onParamChange(newParams);
+    // Out-of-range values are repaired, and reported, by the design rules
+    onParamChange({ ...params, ...changes });
 
     // Confirm in chat
     setMessages(prev => [...prev, {

@@ -8,6 +8,11 @@ import { calculateVolume } from '../geometry/surfboardGeometry';
 import ChatPanel from './ChatPanel';
 import { Icon } from './Icon';
 import { T, microLabel } from '../theme';
+import { fixAll } from '../design/rules';
+import { resolveZones } from '../geometry/bottomContour';
+import { CONCAVE_TYPES } from '../data/concavePresets';
+import { exportBoard } from '../export/exportBoard';
+import { DEFAULT_CNC, CNC_LIMITS, checkCnc } from '../export/gcode';
 
 // Guild Factor lookup: target volume = weight(kg) * GF
 const GUILD_FACTORS = {
@@ -142,7 +147,7 @@ function MeasurementRow({ label, value, unit, highlight }) {
   );
 }
 
-export default function InfoPanel({ params, onChange }) {
+export default function InfoPanel({ params, onChange, onLoad, issues }) {
   const [activeTab, setActiveTab] = useState('chat');
 
   const lengthIn = params.lengthFt * 12 + (params.lengthIn_extra || 0);
@@ -188,7 +193,9 @@ export default function InfoPanel({ params, onChange }) {
               }}
             >
               <Icon name={tab.icon} size={16} />
-              {tab.label}
+              <span>{tab.label}{tab.id === 'export' && issues.length > 0 && (
+                <span style={{ color: issues.some(i => i.level === 'error') ? T.error : T.warn }}> ({issues.length})</span>
+              )}</span>
             </button>
           );
         })}
@@ -213,10 +220,9 @@ export default function InfoPanel({ params, onChange }) {
             {TEMPLATE_LIST.map(template => (
               <button
                 key={template.id}
-                onClick={() => onChange({
+                onClick={() => onLoad({
                   ...template.params,
                   boardType: template.boardType || template.id,
-                  lengthIn: template.params.lengthFt * 12 + (template.params.lengthIn_extra || 0),
                 })}
                 style={{
                   width: '100%', textAlign: 'left',
@@ -259,7 +265,7 @@ export default function InfoPanel({ params, onChange }) {
               marginBottom: 16, textAlign: 'center',
             }}>
               <div style={{ ...microLabel, marginBottom: 4 }}>
-                Estimated Volume
+                Volume (measured from the 3D shape)
               </div>
               <div style={{ fontSize: 30, fontWeight: 600, color: T.positive, fontFamily: T.mono, lineHeight: 1, letterSpacing: '-0.02em' }}>
                 {volume.toFixed(1)}
@@ -282,7 +288,7 @@ export default function InfoPanel({ params, onChange }) {
                 title: 'Outline',
                 rows: [
                   ['Nose Width (12")', params.noseWidthIn.toFixed(3), '"'],
-                  ['Wide Point', `${params.widePointIn}"`, ' from nose'],
+                  ['Wide Point', `${params.widePointIn.toFixed(2)}"`, ' from nose'],
                   ['Wide Point Width', params.widePointWidthIn.toFixed(3), '"'],
                   ['Tail Width (12")', params.tailWidthIn.toFixed(3), '"'],
                 ],
@@ -300,7 +306,7 @@ export default function InfoPanel({ params, onChange }) {
                 title: 'Shape',
                 rows: [
                   ['Rails', params.railType],
-                  ['Bottom', params.bottomContour],
+                  ['Bottom', [...new Set(resolveZones(params).map(z => CONCAVE_TYPES[z.type].label))].join(' / ')],
                   ['Tail Shape', params.tailShape],
                   ['Fin Setup', params.finConfig],
                   ['Deck Dome', params.deckDome],
@@ -321,7 +327,8 @@ export default function InfoPanel({ params, onChange }) {
 
         {activeTab === 'export' && (
           <div style={{ overflowY: 'auto', padding: '12px 12px' }}>
-            <ExportPanel params={{ ...params, lengthIn }} />
+            <DesignCheck params={params} issues={issues} onChange={onChange} />
+            <ExportPanel key={JSON.stringify(params)} params={params} issues={issues} />
           </div>
         )}
       </div>
@@ -329,59 +336,140 @@ export default function InfoPanel({ params, onChange }) {
   );
 }
 
-function ExportPanel({ params }) {
-  const [status, setStatus] = useState(null); // { ok: boolean, text: string }
+function DesignCheck({ params, issues, onChange }) {
+  const card = {
+    background: T.surface, borderRadius: T.rMd, padding: '10px 12px', marginBottom: 14,
+    border: `1px solid ${issues.length ? T.borderStrong : 'rgba(57,211,160,0.3)'}`,
+  };
+  const small = {
+    padding: '3px 9px', borderRadius: T.rSm, border: `1px solid ${T.accentBorder}`,
+    background: T.accentSurface, color: T.accentText, fontSize: 11, cursor: 'pointer', flexShrink: 0,
+  };
+  if (!issues.length) {
+    return <div style={{ ...card, fontSize: 12, color: T.positive }}>Design check passed</div>;
+  }
+  return (
+    <div style={card}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+        <span style={{ fontSize: 12.5, fontWeight: 600 }}>Design check</span>
+        {issues.filter(i => i.patch).length > 1 && (
+          <button style={small} onClick={() => onChange(fixAll(params))}>Fix all</button>
+        )}
+      </div>
+      {issues.map(i => (
+        <div key={i.title} style={{ display: 'flex', gap: 8, alignItems: 'flex-start', padding: '7px 0', borderTop: `1px solid ${T.border}` }}>
+          <div style={{ flex: 1, fontSize: 11.5, lineHeight: 1.45 }}>
+            <div style={{ color: i.level === 'error' ? T.error : T.warn }}>{i.level === 'error' ? 'Must fix: ' : ''}{i.title}</div>
+            <div style={{ color: T.textDim }}>{i.detail}</div>
+          </div>
+          {i.patch && <button style={small} onClick={() => onChange({ ...params, ...i.patch })}>Fix</button>}
+        </div>
+      ))}
+    </div>
+  );
+}
 
-  async function doExport(format) {
-    setStatus({ ok: true, text: `Generating ${format.toUpperCase()}…` });
-    try {
-      const { exportBoard } = await import('../export/exportBoard.js');
-      await exportBoard(params, format);
-      setStatus({ ok: true, text: `${format.toUpperCase()} downloaded` });
-    } catch (err) {
-      setStatus({ ok: false, text: err.message });
-    }
+const CNC_FIELDS = [
+  ['cutterDia', 'Ball-nose cutter', 'mm'], ['stepover', 'Stepover', 'mm'],
+  ['depthPerPass', 'Depth per pass', 'mm'], ['safeZ', 'Safe height', 'mm'],
+  ['feed', 'Cutting speed', 'mm/min'], ['plunge', 'Plunge speed', 'mm/min'], ['rpm', 'Spindle', 'rpm'],
+];
+
+// Machine settings outlive edits to the board
+let savedCnc = DEFAULT_CNC;
+
+function ExportPanel({ params, issues }) {
+  const [status, setStatus] = useState(null); // { ok: boolean, text: string }
+  const [accepted, setAccepted] = useState(false);
+  const [simulate, setSimulate] = useState(false);
+  const [cnc, setCnc] = useState(savedCnc);
+
+  const blocked = issues.some(i => i.level === 'error');
+  const needsOk = !blocked && issues.length > 0 && !accepted;
+  const cncProblems = checkCnc(cnc);
+
+  function doExport(opt) {
+    setStatus({ ok: true, text: `Making ${opt.label}…` });
+    // Let the message paint first: tool paths take a few seconds
+    setTimeout(() => {
+      try {
+        const info = exportBoard(params, opt.id, cnc);
+        setStatus({ ok: true, text: `${opt.label} downloaded.${info.blockL
+          ? ` Needs a foam block at least ${info.blockL} x ${info.blockW} mm, exactly ${info.blockH} mm thick, and a cutter that reaches ${info.reach} mm. About ${Math.round(info.minutes)} min of cutting. Simulate it first.` : ''}` });
+      } catch (err) {
+        setStatus({ ok: false, text: err.message });
+      }
+    }, 30);
   }
 
-  const options = [
-    { id: 'stl',   icon: 'cube',   label: 'Export STL',    desc: '3D model — CNC preview or scale printing' },
-    { id: 'dxf',   icon: 'vector', label: 'Export DXF',    desc: '2D outline & rocker — template cutting' },
-    { id: 'gcode', icon: 'cpu',    label: 'Export G-Code', desc: '3-axis CNC router paths (mm units)' },
-    { id: 'json',  icon: 'save',   label: 'Save Design',   desc: 'All parameters as JSON' },
+  const files = [
+    { id: 'stl', icon: 'cube', label: 'STL', desc: 'Closed 3D model in mm, for 3D printing or CAM software' },
+    { id: 'dxf', icon: 'vector', label: 'DXF', desc: 'Full-size outline, side profile and cross sections in inches' },
+    { id: 'json', icon: 'save', label: 'Design file', desc: 'Reload it here later' },
   ];
+  const cuts = [
+    { id: 'gcode-deck', icon: 'cpu', label: 'G-code: deck', desc: 'Run first' },
+    { id: 'gcode-bottom', icon: 'cpu', label: 'G-code: bottom', desc: 'Run after flipping the block' },
+  ];
+
+  const button = (opt, off) => (
+    <button
+      key={opt.id}
+      onClick={() => doExport(opt)}
+      disabled={off}
+      style={{
+        width: '100%', textAlign: 'left', background: T.surface,
+        border: `1px solid ${T.border}`, borderRadius: T.rMd, padding: '10px 12px', marginBottom: 8,
+        cursor: off ? 'not-allowed' : 'pointer', color: T.text, opacity: off ? 0.4 : 1,
+      }}
+    >
+      <div style={{ display: 'flex', alignItems: 'center', gap: 9, marginBottom: 3 }}>
+        <span style={{ color: T.textDim, display: 'flex' }}><Icon name={opt.icon} size={16} /></span>
+        <span style={{ fontSize: 12.5, fontWeight: 600 }}>{opt.label}</span>
+      </div>
+      <div style={{ fontSize: 11, color: T.textDim, paddingLeft: 25 }}>{opt.desc}</div>
+    </button>
+  );
+  const tick = (value, set, text) => (
+    <label style={{ display: 'flex', gap: 8, alignItems: 'flex-start', fontSize: 11.5, color: T.text, lineHeight: 1.45, margin: '4px 0 12px', cursor: 'pointer' }}>
+      <input type="checkbox" checked={value} onChange={e => set(e.target.checked)} style={{ accentColor: T.accent, marginTop: 2 }} />
+      <span>{text}</span>
+    </label>
+  );
 
   return (
     <div>
-      <p style={{ fontSize: 11, color: T.textFaint, marginBottom: 14, lineHeight: 1.5 }}>
-        Export your board for manufacturing or archiving.
-      </p>
-      {options.map(opt => (
-        <button
-          key={opt.id}
-          onClick={() => doExport(opt.id)}
-          style={{
-            width: '100%', textAlign: 'left',
-            background: T.surface,
-            border: `1px solid ${T.border}`,
-            borderRadius: T.rMd, padding: '10px 12px', marginBottom: 8,
-            cursor: 'pointer', color: T.text, transition: 'border-color 0.15s',
-          }}
-          onMouseEnter={e => e.currentTarget.style.borderColor = T.borderStrong}
-          onMouseLeave={e => e.currentTarget.style.borderColor = T.border}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 9, marginBottom: 3 }}>
-            <span style={{ color: T.textDim, display: 'flex' }}><Icon name={opt.icon} size={16} /></span>
-            <span style={{ fontSize: 12.5, fontWeight: 600 }}>{opt.label}</span>
-          </div>
-          <div style={{ fontSize: 11, color: T.textFaint, paddingLeft: 25 }}>{opt.desc}</div>
-        </button>
-      ))}
+      {blocked && <p style={{ fontSize: 11.5, color: T.error, marginBottom: 12 }}>Fix the items marked Must fix to turn on STL, DXF and G-code.</p>}
+      {!blocked && issues.length > 0 && tick(accepted, setAccepted, 'I meant to go outside the normal range')}
+      {files.map(f => button(f, f.id !== 'json' && (blocked || needsOk)))}
+
+      <div style={{ ...microLabel, margin: '16px 0 8px' }}>CNC foam cutting</div>
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginBottom: 10 }}>
+        {CNC_FIELDS.map(([key, label, unit]) => (
+          <label key={key} style={{ fontSize: 10.5, color: T.textDim }}>
+            {label} ({unit})
+            <input
+              type="number"
+              value={Number.isFinite(cnc[key]) ? cnc[key] : ''}
+              min={CNC_LIMITS[key][0]} max={CNC_LIMITS[key][1]}
+              onChange={e => { savedCnc = { ...cnc, [key]: parseFloat(e.target.value) }; setCnc(savedCnc); }}
+              style={{
+                width: '100%', boxSizing: 'border-box', marginTop: 3, background: 'rgba(255,255,255,0.07)',
+                border: `1px solid ${T.borderStrong}`, borderRadius: 5, color: '#fff', padding: '4px 7px', fontSize: 12, fontFamily: T.mono,
+              }}
+            />
+          </label>
+        ))}
+      </div>
+      {cncProblems.map(t => <div key={t} style={{ fontSize: 11, color: T.error, marginBottom: 6 }}>{t}</div>)}
+      {tick(simulate, setSimulate, 'I will run this in a CNC simulator before cutting. It has not been tested on a real machine.')}
+      {cuts.map(c => button(c, blocked || needsOk || !simulate || cncProblems.length > 0))}
+
       {status && (
-        <div style={{
-          marginTop: 10, padding: '8px 12px', borderRadius: T.rSm,
-          background: T.surface,
+        <div role="status" style={{
+          marginTop: 10, padding: '8px 12px', borderRadius: T.rSm, background: T.surface,
           border: `1px solid ${status.ok ? 'rgba(57,211,160,0.3)' : 'rgba(255,95,95,0.3)'}`,
-          fontSize: 12, color: status.ok ? T.positive : T.error,
+          fontSize: 12, lineHeight: 1.45, color: status.ok ? T.positive : T.error,
         }}>
           {status.text}
         </div>

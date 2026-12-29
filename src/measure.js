@@ -1,46 +1,26 @@
 /**
- * Measurement helpers — sample the actual geometry engine at any station.
- * Shared by the Master Scale panel, station guidelines, and hover readout.
- * Values are never hardcoded; they come from generateOutline / rocker / thickness.
+ * Measurement helpers shared by the Master Scale panel, station guidelines and
+ * hover readout. Values come straight from the board model that is drawn.
  */
 
-import {
-  generateOutline, generateRocker, generateThickness, inchesToMeters,
-} from './geometry/surfboardGeometry';
+import { getBoard } from './geometry/boardModel.js';
 
 // Fixed shaper stations (inches from an end) — Shape3D / AkuShaper inches mode
 export const STATION_OFFSETS = [1, 3, 6, 12, 24];
 
 export function boardLength(params) {
-  return params.lengthIn || (params.lengthFt * 12 + (params.lengthIn_extra || 0));
+  return params.lengthFt * 12 + (params.lengthIn_extra || 0);
 }
 
-/** Build a cheap sampler over the current params (call once per param change). */
+/** Exact measurements at any distance from the nose (inches). */
 export function sampleBoard(params) {
-  const L = boardLength(params);
-  const outline = generateOutline(params);
-  const rocker = generateRocker(params);
-  const thick = generateThickness(params);
-  const Lm = inchesToMeters(L);
-
-  const at = (arr, key, xIn) => {
-    const idx = Math.max(0, Math.min(1, xIn / L)) * (arr.length - 1);
-    const lo = Math.floor(idx);
-    const hi = Math.min(lo + 1, arr.length - 1);
-    const f = idx - lo;
-    return arr[lo][key] * (1 - f) + arr[hi][key] * f;
-  };
-
-  let minZ = Infinity, apexX = L / 2;
-  for (const p of rocker) if (p.z < minZ) { minZ = p.z; apexX = p.x; }
-
+  const b = getBoard(params);
   return {
-    L, Lm, minZ, apexX,
-    halfWidthAt: (xIn) => at(outline, 'halfWidth', xIn),
-    widthAt:     (xIn) => at(outline, 'halfWidth', xIn) * 2,
-    rockerAt:    (xIn) => at(rocker, 'z', xIn) - minZ, // height above flat reference
-    rockerRawAt: (xIn) => at(rocker, 'z', xIn),
-    thickAt:     (xIn) => at(thick, 'thickness', xIn),
+    L: b.L, Lm: b.L * 0.0254,
+    halfWidthAt: b.halfWidth,
+    widthAt: (xIn) => b.halfWidth(xIn) * 2,
+    rockerAt: b.rocker,   // bottom at the stringer, above the level flat spot
+    thickAt: b.thickness, // on the stringer
   };
 }
 

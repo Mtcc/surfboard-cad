@@ -1,12 +1,13 @@
 /**
  * ParameterPanel — Left sidebar with all surfboard controls
- * Features: validation indicators (green/yellow/red), auto-suggest,
- * real-world range clamping, collapsible sections.
+ * Features: validation indicators (green/yellow/red),
+ * guarded slider ranges, collapsible sections.
  */
 
 import { useState, useCallback } from 'react';
-import { validateParam, detectBoardType, autoSuggest, BOARD_CONSTRAINTS } from '../data/constraints';
-import { REFERENCE_OUTLINES, lerpRefCurve } from '../geometry/surfboardGeometry';
+import { validateParam, BOARD_CONSTRAINTS } from '../data/constraints';
+import { getBoard, NOSE_STATIONS, TAIL_STATIONS, STATION_LIMIT } from '../geometry/boardModel';
+import { sliderLimits } from '../design/rules';
 import { Icon } from './Icon';
 import { T, microLabel } from '../theme';
 
@@ -140,43 +141,6 @@ function Section({ title, children, defaultOpen = true, badge }) {
   );
 }
 
-// ─── Auto-suggest banner ─────────────────────────────────────────────────────
-function SuggestBanner({ suggestions, onApply, onDismiss }) {
-  if (!suggestions || suggestions.length === 0) return null;
-  return (
-    <div style={{
-      background: T.accentSurface,
-      border: `1px solid ${T.accentBorder}`,
-      borderRadius: T.rMd, padding: '9px 11px', marginBottom: 10,
-    }}>
-      <div style={{ fontSize: 10.5, color: T.accentText, fontWeight: 600, marginBottom: 6 }}>
-        Suggested adjustments
-      </div>
-      {suggestions.map((s, i) => (
-        <div key={i} style={{
-          fontSize: 11, color: T.textDim, marginBottom: 4,
-          display: 'flex', justifyContent: 'space-between', alignItems: 'center',
-        }}>
-          <span>{s.key}: <strong style={{ color: T.accentText, fontWeight: 600 }}>{s.value}"</strong></span>
-          <span style={{ fontSize: 10, color: T.textFaint }}>{s.reason}</span>
-        </div>
-      ))}
-      <div style={{ display: 'flex', gap: 6, marginTop: 8 }}>
-        <button onClick={onApply} style={{
-          padding: '4px 11px', borderRadius: T.rSm, border: 'none',
-          background: T.accent, color: '#fff', fontSize: 11,
-          fontWeight: 600, cursor: 'pointer',
-        }}>Apply All</button>
-        <button onClick={onDismiss} style={{
-          padding: '4px 9px', borderRadius: T.rSm,
-          border: `1px solid ${T.border}`, background: 'transparent',
-          color: T.textDim, fontSize: 11, cursor: 'pointer',
-        }}>Dismiss</button>
-      </div>
-    </div>
-  );
-}
-
 // ─── Board type indicator ─────────────────────────────────────────────────────
 function BoardTypeTag({ boardType, constraints }) {
   if (!constraints) return null;
@@ -212,7 +176,6 @@ const PARAM_VIEW_MAP = {
 
   // Thickness params → side or rails view
   noseThicknessIn: 'side',
-  centerThicknessIn: 'rails',
   tailThicknessIn: 'side',
   deckDome: 'rails',
 
@@ -225,12 +188,12 @@ const PARAM_VIEW_MAP = {
 
   // Outline params → top view
   widePointIn: 'top',
+  noseWidthIn: 'top',
   widePointWidthIn: 'top',
   noseWidth1: 'top',
   noseWidth3: 'top',
   noseWidth6: 'top',
   noseWidth9: 'top',
-  noseWidth12: 'top',
   noseWidth18: 'top',
   noseWidth24: 'top',
   tailWidthIn: 'top',
@@ -243,40 +206,26 @@ const PARAM_VIEW_MAP = {
 };
 
 // ─── Main panel ──────────────────────────────────────────────────────────────
-export default function ParameterPanel({ params, onChange, onViewChange }) {
-  const [pendingSuggestions, setPendingSuggestions] = useState([]);
-
+export default function ParameterPanel({ params, onChange, onViewChange, guard, onGuardChange }) {
   const L = params.lengthFt * 12 + (params.lengthIn_extra || 0);
-  const boardType = detectBoardType(params);
+  const boardType = params.boardType;
   const C = BOARD_CONSTRAINTS[boardType];
+  const lim = sliderLimits(params, guard);
+  const board = getBoard(params);
 
   // Change a param, auto-switch view, and check for suggestions
   const set = useCallback((key, value) => {
     const next = { ...params, [key]: value };
-    next.lengthIn = next.lengthFt * 12 + (next.lengthIn_extra || 0);
-    if (key === 'thicknessIn') next.centerThicknessIn = value;
     onChange(next);
 
     // Auto-switch to ideal view for this parameter
     if (onViewChange && PARAM_VIEW_MAP[key]) {
       onViewChange(PARAM_VIEW_MAP[key]);
     }
-
-    // Auto-suggest related param changes
-    const suggestions = autoSuggest(boardType, key, value, next);
-    if (suggestions.length > 0) setPendingSuggestions(suggestions);
-  }, [params, onChange, onViewChange, boardType]);
+  }, [params, onChange, onViewChange]);
 
   // Alias for outline params (no longer needs special handling)
   const setOutline = set;
-
-  const applyAll = () => {
-    const next = { ...params };
-    pendingSuggestions.forEach(s => { next[s.key] = s.value; });
-    next.lengthIn = next.lengthFt * 12 + (next.lengthIn_extra || 0);
-    onChange(next);
-    setPendingSuggestions([]);
-  };
 
   // Validate a param for this board type
   const v = (key, value) => validateParam(boardType, key, value, params);
@@ -311,29 +260,33 @@ export default function ParameterPanel({ params, onChange, onViewChange }) {
     }}>
       <BoardTypeTag boardType={boardType} constraints={C} />
 
-      <SuggestBanner
-        suggestions={pendingSuggestions}
-        onApply={applyAll}
-        onDismiss={() => setPendingSuggestions([])}
-      />
+      <label style={{
+        display: 'flex', gap: 8, alignItems: 'flex-start', cursor: 'pointer',
+        fontSize: 11.5, color: T.textDim, lineHeight: 1.45, marginBottom: 14,
+      }}>
+        <input type="checkbox" checked={guard} onChange={e => onGuardChange(e.target.checked)} style={{ accentColor: T.accent, marginTop: 2 }} />
+        <span>
+          <span style={{ color: T.text, fontWeight: 600 }}>Guardrails</span><br />
+          {guard ? 'Sliders stay in the normal range for this board.' : 'Wide ranges on. Check the Export tab before you build.'}
+        </span>
+      </label>
 
       {/* ── CORE DIMENSIONS ─────────────────────────────────────── */}
       <Section title="Core Dimensions">
         <Slider
           label="Length"
           value={L}
-          min={60} max={120} step={0.5}
+          min={lim.lengthIn.min} max={lim.lengthIn.max} step={0.5}
           displayValue={formatLength(params.lengthFt, params.lengthIn_extra)}
           onChange={v => {
             const ft = Math.floor(v / 12);
-            const extra = Math.round((v % 12) * 2) / 2;
-            onChange({ ...params, lengthFt: ft, lengthIn_extra: extra, lengthIn: v });
+            onChange({ ...params, lengthFt: ft, lengthIn_extra: v - ft * 12 });
           }}
         />
         <Slider
           label="Width"
           value={params.widthIn}
-          min={16} max={26} step={0.01}
+          min={lim.widthIn.min} max={lim.widthIn.max} step={0.01}
           displayValue={`${params.widthIn.toFixed(2)}"`}
           status={wvWidth.status}
           statusMsg={wvWidth.message}
@@ -342,7 +295,7 @@ export default function ParameterPanel({ params, onChange, onViewChange }) {
         <Slider
           label="Thickness"
           value={params.thicknessIn}
-          min={1.75} max={4} step={0.01}
+          min={lim.thicknessIn.min} max={lim.thicknessIn.max} step={0.01}
           displayValue={`${params.thicknessIn.toFixed(2)}"`}
           status={wvThick.status}
           statusMsg={wvThick.message}
@@ -355,19 +308,29 @@ export default function ParameterPanel({ params, onChange, onViewChange }) {
         <Slider
           label="Wide Point"
           value={params.widePointIn}
-          min={8} max={Math.max(L - 14, 20)}
-          step={0.01}
+          min={lim.widePointIn.min} max={lim.widePointIn.max} step={0.01}
           displayValue={`${params.widePointIn.toFixed(2)}" (${wpPct}% from nose)`}
           status={wvWP.status}
           statusMsg={wvWP.message || wpIdealRange}
           onChange={v => setOutline('widePointIn', v)}
         />
         <Slider
-          label="Max Width"
-          value={params.widePointWidthIn}
-          min={16} max={26} step={0.01}
-          displayValue={`${params.widePointWidthIn.toFixed(2)}"`}
-          onChange={v => setOutline('widePointWidthIn', v)}
+          label={'Nose width (12")'}
+          value={params.noseWidthIn}
+          min={lim.noseWidthIn.min} max={lim.noseWidthIn.max} step={0.01}
+          displayValue={`${params.noseWidthIn.toFixed(2)}"`}
+          status={wvNose.status}
+          statusMsg={wvNose.message}
+          onChange={v => setOutline('noseWidthIn', v)}
+        />
+        <Slider
+          label={'Tail width (12")'}
+          value={params.tailWidthIn}
+          min={lim.tailWidthIn.min} max={lim.tailWidthIn.max} step={0.01}
+          displayValue={`${params.tailWidthIn.toFixed(2)}"`}
+          status={wvTail.status}
+          statusMsg={wvTail.message}
+          onChange={v => setOutline('tailWidthIn', v)}
         />
       </Section>
 
@@ -376,45 +339,36 @@ export default function ParameterPanel({ params, onChange, onViewChange }) {
         <div style={{
           fontSize: 10, color: 'rgba(255,255,255,0.35)', marginBottom: 8, lineHeight: 1.5,
         }}>
-          Width at stations from nose and tail. Defaults from reference curve for this board type.
+          Fine-tune single points. Each can move {STATION_LIMIT * 100}% either way, so the outline stays smooth.
         </div>
-
-        {/* Nose stations */}
-        {[1, 3, 6, 9, 12, 18, 24].map(station => {
-          const key = `noseWidth${station}`;
-          const refCurve = REFERENCE_OUTLINES[boardType] || REFERENCE_OUTLINES.midLength;
-          const refVal = lerpRefCurve(refCurve, station / L) * params.widePointWidthIn;
-          const val = params[key] ?? refVal;
-          return (
-            <Slider
-              key={key}
-              label={`Nose ${station}"`}
-              value={val}
-              min={2} max={params.widePointWidthIn} step={0.01}
-              displayValue={`${val.toFixed(2)}"`}
-              onChange={v => setOutline(key, v)}
-            />
-          );
-        })}
-
-        {/* Tail stations */}
-        <div style={{ borderTop: '1px solid rgba(255,255,255,0.06)', margin: '10px 0 10px' }} />
-        {[1, 3, 6, 9, 12, 18, 24].map(station => {
-          const refCurve = REFERENCE_OUTLINES[boardType] || REFERENCE_OUTLINES.midLength;
-          const key = station === 12 ? 'tailWidthIn' : `tailWidth${station}`;
-          const refVal = lerpRefCurve(refCurve, (L - station) / L) * params.widePointWidthIn;
-          const val = params[key] ?? refVal;
-          return (
-            <Slider
-              key={key}
-              label={`Tail ${station}"`}
-              value={val}
-              min={2} max={params.widePointWidthIn} step={0.01}
-              displayValue={`${val.toFixed(2)}"`}
-              onChange={v => setOutline(key, v)}
-            />
-          );
-        })}
+        {[['Nose', 'noseWidth', NOSE_STATIONS], ['Tail', 'tailWidth', TAIL_STATIONS]].map(([end, prefix, stations]) => (
+          <div key={end} style={{ marginBottom: 10 }}>
+            {stations.map(st => {
+              const key = `${prefix}${st}`, x = end === 'Nose' ? st : L - st;
+              const fair = 2 * board.fairHalfWidth(x), val = 2 * board.halfWidth(x);
+              return (
+                <Slider
+                  key={key}
+                  label={`${end} ${st}"`}
+                  value={val}
+                  min={fair * (1 - STATION_LIMIT)} max={Math.min(params.widthIn, fair * (1 + STATION_LIMIT))} step={0.01}
+                  displayValue={`${val.toFixed(2)}"`}
+                  onChange={v => setOutline(key, v)}
+                />
+              );
+            })}
+          </div>
+        ))}
+        <button
+          onClick={() => {
+            const next = { ...params };
+            [...NOSE_STATIONS.map(st => `noseWidth${st}`), ...TAIL_STATIONS.map(st => `tailWidth${st}`)].forEach(k => { delete next[k]; });
+            onChange(next);
+          }}
+          style={{ width: '100%', padding: '7px 10px', borderRadius: T.rSm, border: `1px solid ${T.border}`, background: T.surface, color: T.textDim, fontSize: 11.5, cursor: 'pointer' }}
+        >
+          Reset stations
+        </button>
       </Section>
 
       {/* ── ROCKER ──────────────────────────────────────────────── */}
@@ -427,7 +381,7 @@ export default function ParameterPanel({ params, onChange, onViewChange }) {
         <Slider
           label="Nose rocker"
           value={params.noseRockerIn}
-          min={0.5} max={8} step={0.01}
+          min={lim.noseRockerIn.min} max={lim.noseRockerIn.max} step={0.01}
           displayValue={`${params.noseRockerIn.toFixed(2)}"`}
           status={wvNR.status}
           statusMsg={wvNR.message}
@@ -436,7 +390,7 @@ export default function ParameterPanel({ params, onChange, onViewChange }) {
         <Slider
           label="Tail rocker"
           value={params.tailRockerIn}
-          min={0.5} max={5} step={0.01}
+          min={lim.tailRockerIn.min} max={lim.tailRockerIn.max} step={0.01}
           displayValue={`${params.tailRockerIn.toFixed(2)}"`}
           status={wvTR.status}
           statusMsg={wvTR.message}
@@ -467,21 +421,14 @@ export default function ParameterPanel({ params, onChange, onViewChange }) {
         <Slider
           label="Nose Thickness"
           value={params.noseThicknessIn}
-          min={0.5} max={2.75} step={0.01}
+          min={lim.noseThicknessIn.min} max={lim.noseThicknessIn.max} step={0.01}
           displayValue={`${params.noseThicknessIn.toFixed(2)}"`}
           onChange={v => set('noseThicknessIn', v)}
         />
         <Slider
-          label="Center Thickness"
-          value={params.centerThicknessIn}
-          min={1.5} max={4.5} step={0.01}
-          displayValue={`${params.centerThicknessIn.toFixed(2)}"`}
-          onChange={v => set('centerThicknessIn', v)}
-        />
-        <Slider
           label="Tail Thickness"
           value={params.tailThicknessIn}
-          min={0.5} max={3.25} step={0.01}
+          min={lim.tailThicknessIn.min} max={lim.tailThicknessIn.max} step={0.01}
           displayValue={`${params.tailThicknessIn.toFixed(2)}"`}
           onChange={v => set('tailThicknessIn', v)}
         />
@@ -580,9 +527,9 @@ export default function ParameterPanel({ params, onChange, onViewChange }) {
         {['swallow', 'fish', 'wingedSwallow'].includes(params.tailShape) && (
           <Slider
             label="Swallow Depth"
-            value={params.swallowDepthIn || 2}
-            min={1} max={5} step={0.01}
-            displayValue={`${(params.swallowDepthIn || 2).toFixed(2)}"`}
+            value={params.swallowDepthIn}
+            min={lim.swallowDepthIn.min} max={lim.swallowDepthIn.max} step={0.01}
+            displayValue={`${params.swallowDepthIn.toFixed(2)}"`}
             status={v('swallowDepthIn', params.swallowDepthIn).status}
             statusMsg={v('swallowDepthIn', params.swallowDepthIn).message}
             onChange={val => set('swallowDepthIn', val)}

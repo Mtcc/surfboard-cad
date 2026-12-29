@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect, useCallback, useRef } from 'react';
 import Viewport3D from './components/Viewport3D';
 import ParameterPanel from './components/ParameterPanel';
 import InfoPanel from './components/InfoPanel';
@@ -7,57 +7,64 @@ import { T } from './theme';
 // Wave engine + physics parked for now — files retained under components/WaveEngine and physics/
 import { TEMPLATES } from './data/templates';
 import { calculateVolume } from './geometry/surfboardGeometry';
+import { applyEdit, constrain, checkDesign } from './design/rules';
+import { buildJSON, fileBase } from './export/exportBoard';
 
 // Default to performance shortboard
-const DEFAULT_PARAMS = {
+const DEFAULT_PARAMS = constrain({
   ...TEMPLATES.performanceShortboard.params,
   boardType: 'performanceShortboard',
-  lengthIn: TEMPLATES.performanceShortboard.params.lengthFt * 12 + TEMPLATES.performanceShortboard.params.lengthIn_extra,
-};
+}).params;
 
 export default function App() {
-  const [params, setParams] = useState(DEFAULT_PARAMS);
+  // past / future hold whole boards, so undo always lands on a sound design
+  const [history, setHistory] = useState({ past: [], params: DEFAULT_PARAMS, future: [] });
   const [activeView, setActiveView] = useState('perspective');
+  const [guard, setGuard] = useState(true);
+  const [notice, setNotice] = useState(null);
+  const lastEdit = useRef(0);
+  const { params } = history;
 
-  const handleParamChange = (newParams) => {
-    const lengthIn = newParams.lengthFt * 12 + (newParams.lengthIn_extra || 0);
-    const updated = { ...newParams, lengthIn };
+  // `fresh` starts a new undo step; otherwise quick successive edits (a slider
+  // being dragged) share one step.
+  const commit = useCallback(({ params: next, notes }, fresh) => {
+    const now = Date.now(), newStep = fresh || now - lastEdit.current > 500;
+    lastEdit.current = fresh ? 0 : now;
+    setHistory(h => ({ past: newStep ? [...h.past, h.params].slice(-100) : h.past, params: next, future: [] }));
+    setNotice(notes.length ? { text: notes.slice(0, 3).join('. ') + (notes.length > 3 ? `, and ${notes.length - 3} more` : '') } : null);
+  }, []);
 
-    // Dependent parameters: when max width changes, scale nose/tail proportionally
-    const oldMaxWidth = params.widePointWidthIn || params.widthIn;
-    const newMaxWidth = newParams.widePointWidthIn ?? newParams.widthIn;
+  const handleParamChange = (next) => commit(applyEdit(params, next));
+  // Whole boards (templates, files) are taken as they are, never scaled from the current one
+  const loadBoard = useCallback((next) => commit(constrain(next), true), [commit]);
 
-    // If max width changed, scale dependent width params
-    if (newMaxWidth && oldMaxWidth && newMaxWidth !== oldMaxWidth) {
-      const scale = newMaxWidth / oldMaxWidth;
+  const undo = useCallback(() => {
+    lastEdit.current = 0; setNotice(null);
+    setHistory(h => (h.past.length ? { past: h.past.slice(0, -1), params: h.past[h.past.length - 1], future: [h.params, ...h.future] } : h));
+  }, []);
+  const redo = useCallback(() => {
+    lastEdit.current = 0; setNotice(null);
+    setHistory(h => (h.future.length ? { past: [...h.past, h.params], params: h.future[0], future: h.future.slice(1) } : h));
+  }, []);
 
-      // Scale nose width (maintain ratio)
-      if (params.noseWidthIn && !newParams._noseWidthManual) {
-        updated.noseWidthIn = parseFloat((params.noseWidthIn * scale).toFixed(2));
-      }
+  useEffect(() => {
+    const onKey = (e) => {
+      if (!(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== 'z') return;
+      if (e.target?.tagName === 'TEXTAREA' || ['text', 'password', 'number'].includes(e.target?.type)) return;
+      e.preventDefault();
+      if (e.shiftKey) redo(); else undo();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [undo, redo]);
 
-      // Scale tail width (maintain ratio)
-      if (params.tailWidthIn && !newParams._tailWidthManual) {
-        updated.tailWidthIn = parseFloat((params.tailWidthIn * scale).toFixed(2));
-      }
-    }
+  useEffect(() => {
+    if (!notice) return;
+    const t = setTimeout(() => setNotice(null), 6000);
+    return () => clearTimeout(t);
+  }, [notice]);
 
-    // Keep widthIn and widePointWidthIn in sync (they're both "max width")
-    if (newParams.widthIn !== undefined && newParams.widthIn !== params.widthIn) {
-      updated.widePointWidthIn = newParams.widthIn;
-    } else if (newParams.widePointWidthIn !== undefined && newParams.widePointWidthIn !== params.widePointWidthIn) {
-      updated.widthIn = newParams.widePointWidthIn;
-    }
-
-    // Scale wide point position when length changes
-    const oldLength = params.lengthFt * 12 + (params.lengthIn_extra || 0);
-    if (lengthIn !== oldLength && oldLength > 0) {
-      const wpRatio = params.widePointIn / oldLength;
-      updated.widePointIn = Math.round(lengthIn * wpRatio);
-    }
-
-    setParams(updated);
-  };
+  const issues = useMemo(() => checkDesign(params), [params]);
 
   // Derived measurements for header bar
   const volume = useMemo(() => {
@@ -116,8 +123,8 @@ export default function App() {
         <div style={{ display: 'flex', gap: 22, alignItems: 'center' }}>
           {[
             { label: 'Length', value: lengthLabel },
-            { label: 'Width', value: `${params.widthIn}"` },
-            { label: 'Thickness', value: `${params.thicknessIn}"` },
+            { label: 'Width', value: `${+params.widthIn.toFixed(2)}"` },
+            { label: 'Thickness', value: `${+params.thicknessIn.toFixed(2)}"` },
             { label: 'Volume', value: `${volume.toFixed(1)}L`, highlight: true },
           ].map(({ label, value, highlight }) => (
             <div key={label} style={{ textAlign: 'center' }}>
@@ -136,14 +143,14 @@ export default function App() {
 
         {/* Save / Load */}
         <div style={{ display: 'flex', gap: 8 }}>
+          <button onClick={undo} disabled={!history.past.length} title="Undo (Ctrl+Z)" style={{ ...btnStyle, opacity: history.past.length ? 1 : 0.4 }}>Undo</button>
+          <button onClick={redo} disabled={!history.future.length} title="Redo (Ctrl+Shift+Z)" style={{ ...btnStyle, opacity: history.future.length ? 1 : 0.4 }}>Redo</button>
           <button
             onClick={() => {
-              const json = JSON.stringify(params, null, 2);
-              const blob = new Blob([json], { type: 'application/json' });
-              const url = URL.createObjectURL(blob);
+              const url = URL.createObjectURL(new Blob([buildJSON(params)], { type: 'application/json' }));
               const a = document.createElement('a');
               a.href = url;
-              a.download = 'surfboard_design.json';
+              a.download = `${fileBase(params)}.json`;
               a.click();
             }}
             style={btnStyle}
@@ -164,9 +171,10 @@ export default function App() {
                   try {
                     const data = JSON.parse(evt.target.result);
                     const p = data.params || data;
-                    handleParamChange(p);
+                    if (!p || typeof p !== 'object' || p.lengthFt == null || (p.widthIn ?? p.widePointWidthIn) == null) throw new Error();
+                    loadBoard(p);
                   } catch {
-                    alert('Invalid design file');
+                    setNotice({ error: true, text: 'That file is not a Surfboard CAD design. Your current board was not changed.' });
                   }
                 };
                 reader.readAsText(file);
@@ -200,7 +208,7 @@ export default function App() {
             Parameters
           </div>
           <div style={{ flex: 1, overflow: 'hidden' }}>
-            <ParameterPanel params={params} onChange={handleParamChange} onViewChange={setActiveView} />
+            <ParameterPanel params={params} onChange={handleParamChange} onViewChange={setActiveView} guard={guard} onGuardChange={setGuard} />
           </div>
         </div>
 
@@ -212,6 +220,14 @@ export default function App() {
             onViewChange={setActiveView}
             onParamsChange={handleParamChange}
           />
+          {notice && (
+            <div role="status" style={{
+              position: 'absolute', top: 12, left: '50%', transform: 'translateX(-50%)', zIndex: 20,
+              maxWidth: 420, padding: '8px 13px', borderRadius: T.rMd, fontSize: 12, lineHeight: 1.45,
+              background: 'rgba(12,15,20,0.94)', color: T.text,
+              border: `1px solid ${notice.error ? T.error : T.warn}`,
+            }}>{notice.text}</div>
+          )}
         </div>
 
         {/* Right panel - templates, specs, export */}
@@ -221,7 +237,7 @@ export default function App() {
           borderLeft: '1px solid rgba(255,255,255,0.08)',
           overflow: 'hidden',
         }}>
-          <InfoPanel params={params} onChange={handleParamChange} />
+          <InfoPanel params={params} onChange={handleParamChange} onLoad={loadBoard} issues={issues} />
         </div>
       </div>
     </div>

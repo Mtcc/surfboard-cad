@@ -22,34 +22,55 @@ What the agent should focus on. Rewrite this freely.
 
 ## Ideas
 
-### 1. Fix the CNC export
-
-Status: pitched
-
-- **Why:** The file is in millimeters but its cutting speeds are in inches, so cuts run about 25x too slow. Passes are flat, with no deck curve.
-- **What:** Correct the units, follow the deck shape, cut in several depth passes, and add a warning to simulate before cutting.
-- **Size:** Large
-- **Risk:** Needs checking in a CNC simulator before any real cut.
-
-### 2. Add measurement and export tests
-
-Status: pitched
-
-- **Why:** Nothing checks that length, width, thickness and volume stay correct after a change.
-- **What:** Test every board template and compare the volume shown on screen with the volume of the actual 3D shape.
-- **Size:** Medium
-- **Risk:** Low. May reveal that the shown volume is off.
-
 ### 3. Check and repair the AI chat connection
 
 Status: pitched
 
-- **Why:** The browser access header sent to the Claude API does not look like the documented one, so chat requests may be blocked.
-- **What:** Confirm the header against current docs, fix it, and show clear error messages.
+- **Why:** The browser access header sent to the Claude API did not match the documented one, so chat requests could be blocked.
+- **Already changed (2026-12-28):** Header name corrected, greeting no longer sent as the first message, and chat edits now go through the design guardrails.
+- **What is left:** Clear error messages, and a real test.
 - **Size:** Small
 - **Risk:** Low. A full test needs your own API key.
+
+### 4. Give the Fish template fuller proportions
+
+Status: pitched
+
+- **Why:** The template lists a 13.5" nose and 14.5" tail on a 21" board. The app now draws those numbers exactly, and they make a pulled-in outline, not a classic wide fish.
+- **What:** Widen the nose and tail to match published retro fish dimensions, with the source noted in the file.
+- **Size:** Small
+- **Risk:** Changes a template you wrote.
+
+### 5. Show and export fin positions
+
+Status: pitched
+
+- **Why:** The fin setting changes nothing on the board and is missing from every export.
+- **What:** Draw the fins on the bottom, add fin marks to the DXF, and warn when a swallow cut runs into them.
+- **Size:** Medium
+- **Risk:** Placement rules vary by shaper. Needs your preferred measurements.
 
 
 ## Done
 
-Nothing yet.
+### 1. Fix the CNC export (2026-12-28)
+
+Requested directly by Matt in chat. Commit: "Make the board exact, exports usable and designs guarded".
+
+- Separate deck and bottom programs, all in mm, following the real surface with roughing and finishing passes.
+- Checked in a software foam simulation on all six templates: deepest gouge under 0.2 mm.
+- Not tested on a machine. Simulate every file before cutting.
+
+### 2. Add measurement and export tests (2026-12-28)
+
+Requested directly by Matt in chat. Same commit. Run with `npm test`.
+
+- Every template: length, widths, thickness, rocker and volume match the 3D shape and the STL.
+- Finding: boards were drawn 1.4 to 1.9" too narrow, and the shown volume was up to 7 L above the drawn shape. Both fixed.
+
+### Rendering accuracy and guardrails (2026-12-28)
+
+Requested directly by Matt in chat. Same commit.
+
+- One exact board model now feeds the 3D view, specs, volume and exports.
+- Guarded sliders, design check with one-click fixes, undo and redo, and repair of bad files.
